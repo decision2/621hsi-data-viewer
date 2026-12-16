@@ -1,0 +1,32 @@
+# Local build outputs, toolchains and test results
+/便携版/
+/output/
+/releases/
+/tools/
+/tmp/
+/validation/
+*.exe
+*.dll
+*.o
+*.obj
+*.pdb
+*.res
+*.zip
+*.7z
+__pycache__/
+*.pyc
+
+# Local datasets and settings (hyperspectral data stays on local disk)
+*.raw
+*.dat
+*.img
+*.bil
+*.bip
+*.bsq
+*.hdr
+*.npy
+*.h5
+.env*
+/AGENTS.md
+docs/HSIViewer_User_Guide_1.4.docx
+docs/guide-render.pdf
