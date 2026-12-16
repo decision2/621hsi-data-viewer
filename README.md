@@ -1,6 +1,18 @@
 # 光谱轻览 HSI Lite
 
-离线 Windows 高光谱查看器，支持 ENVI HDR 与 RAW、DAT、IMG、BIL、BIP、BSQ 数据。可以查看单波段或 RGB 伪彩色图，提取单像素或 ROI 的完整光谱，并导出 CSV。
+621 光谱相机数据的离线 Windows 查看器。支持 ENVI HDR 与 RAW、DAT、IMG、BIL、BIP、BSQ 数据：查看单波段灰度或 RGB 伪彩色图，提取单像素或 ROI 的完整光谱，并导出 CSV（样本逐行、波长逐列，可附品牌/种类/目标值标签）。
+
+> 命名说明：项目内部代号 HSIViewer，交付名「光谱轻览 HSI Lite」，当前软件版本 **3.10**。
+
+## 功能概览
+
+- 单波段滑条实时切换（BSQ/BIL 后台预览缓存，拖动不读盘）+ RGB 伪彩色
+- 滚轮以鼠标处为中心缩放；左键拖动平移；图像旋转四方向坐标映射自校验
+- 固定选点（P1/P2…）与框选 ROI（ROI1/ROI2…），Ctrl+Z / 「撤销选点」撤回
+- 悬停查值（跟随 RAW/反射率选择），ROI 均值与 SD 统计
+- 样本信息表：品牌/种类/目标值逐行填写或 CSV 对应表读取，导出前强制核对勾选
+- 光谱 CSV 导出（UTF-8 BOM，Excel 直开），配套反射率数据自动标注底图/读数来源
+- 原始样本只读打开；程序不联网、不写注册表、不写源文件
 
 ## 使用
 
@@ -32,3 +44,27 @@ python .\tests\check_interaction.py --exe '.\便携版\HSIViewer-Win64.exe' --ou
 ```powershell
 python .\tests\validate.py --exe '.\便携版\HSIViewer-Win64.exe' --out '.\validation\numeric-win64'
 ```
+
+改完 `src/` 后必须跑通以上两项再提交；数据格式相关改动请同时用真实采集数据回归。
+
+## 仓库结构
+
+```
+src/       Win32 C++11 源码（界面 app.cpp / ENVI 读取 envi.cpp / 样本信息 sample_*.h）
+tests/     NumPy 数值校验、UI 回归、交互检查、历史打包脚本
+docs/      两页简明使用说明（PDF/Markdown）及生成脚本
+build.ps1  双架构构建脚本（静态链接，无第三方运行时 DLL）
+```
+
+## 版本沿革（摘要）
+
+| 版本 | 主要变化 |
+|---|---|
+| 3.10 | 滚轮缩放（鼠标为中心）、Ctrl+Z 撤销选点 |
+| 3.9  | 列表同名标签区分、旋转坐标映射修复、底图/读数来源常驻标注 |
+| 3.8  | BSQ 波段滑条后台预览缓存 |
+| 3.5  | 导出按钮绑定核对勾选 |
+| 3.3  | CSV 标签拆为品牌/种类/目标值三列 |
+| 3.1  | 内置 23 个面粉品牌可搜索下拉 |
+| 3.0  | 样本信息对应表与导出确认 |
+| 1.x  | ENVI 读取、预览、光谱提取、CSV/PNG 导出 |
