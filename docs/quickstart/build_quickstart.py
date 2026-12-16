@@ -77,7 +77,7 @@ def footer(canvas, doc):
     canvas.line(left, 29, right, 29)
     canvas.setFont("YaHei", 8.5)
     canvas.setFillColor(MUTED)
-    canvas.drawString(left, 16, "光谱轻览  ·  HSI Lite 3.10")
+    canvas.drawString(left, 16, "光谱轻览  ·  HSI Lite 3.11.1")
     canvas.drawRightString(right, 16, f"{doc.page} / 2")
     canvas.restoreState()
 

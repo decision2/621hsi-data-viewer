@@ -39,9 +39,14 @@ struct Dataset {
     std::wstring dataPath, headerPath, label;
     Header h;
 };
+struct RoiCircle {
+    int x=0, y=0, radius=-1;
+    bool active() const { return radius >= 0; }
+};
 struct Spectrum {
     std::wstring label;
     int x=0, y=0, width=1, height=1;
+    RoiCircle circle;
     std::vector<double> mean, sd;
     std::vector<uint64_t> count;
 };
@@ -82,12 +87,15 @@ public:
     Cube& operator=(const Cube&)=delete;
     double value(int x,int y,int band);
     std::vector<double> band(int band, int step=1, volatile LONG* cancel=nullptr);
-    Spectrum spectrum(int x,int y,int width=1,int height=1, volatile LONG* cancel=nullptr);
+    Spectrum spectrum(int x,int y,int width=1,int height=1, volatile LONG* cancel=nullptr,
+                      const RoiCircle& circle=RoiCircle());
     Image render(const int bands[3], bool gray, int stretch, int maxSide=2048, volatile LONG* cancel=nullptr);
     PreviewAtlas previewAtlas(volatile LONG* cancel=nullptr);
     void fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::atomic<int>* priorityBand,
                           int firstBand, const std::function<void(int)>& onBandReady);
 };
 void exportSpectra(const std::wstring& path, const Dataset& d, const std::vector<Spectrum>& series, bool reflectance, const std::vector<SampleInfo>& samples={});
+void exportBandStatistics(const std::wstring& path, const Dataset& d, const std::vector<Spectrum>& series,
+                          bool reflectance, const std::vector<SampleInfo>& samples);
 void exportInspect(const std::wstring& folder, const Dataset& d, const Spectrum& p, const Spectrum& roi, const Image& image);
 }

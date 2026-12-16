@@ -22,7 +22,7 @@ static HWND infoControl(InfoDialog& d,const wchar_t* cls,const wstring& title,in
 }
 static wstring infoWindowText(HWND h){int n=GetWindowTextLengthW(h);std::vector<wchar_t> s(n+1);GetWindowTextW(h,s.data(),n+1);return trimInfo(s.data());}
 static void addInfoOption(std::vector<wstring>& list,const wstring& value){if(value.empty())return;auto key=lower(value);if(std::none_of(list.begin(),list.end(),[&](const wstring& s){return lower(s)==key;}))list.push_back(value);}
-static wstring infoOptionsPath(){wchar_t p[MAX_PATH];if(FAILED(SHGetFolderPathW(0,CSIDL_LOCAL_APPDATA,0,SHGFP_TYPE_CURRENT,p)))return L"";wstring dir=wstring(p)+L"\\HSILite";CreateDirectoryW(dir.c_str(),0);return dir+L"\\sample-options.csv";}
+static wstring infoOptionsPath(){const auto dir=settingsDirectory();return dir.empty()?wstring():dir+L"\\sample-options.csv";}
 static bool legacyDemoBrand(const wstring& name){auto key=lower(name);return key==L"abb"||key==L"aaab"||key==L"aaaa"||key==L"bbb";}
 static void loadInfoOptions(){try{auto path=infoOptionsPath();if(path.empty()||!exists(path))return;auto rows=parseInfoCSV(decodeInfoText(readText(path)));for(auto& row:rows)if(row.size()==2){if(row[0]==L"品牌"&&!legacyDemoBrand(row[1]))addInfoOption(brandOptions,row[1]);if(row[0]==L"种类")addInfoOption(kindOptions,row[1]);}}catch(...){} }
 static void saveInfoOptions(){auto path=infoOptionsPath();if(path.empty())throw std::runtime_error(u8"无法保存品牌/种类清单。");wstring text;for(auto& s:brandOptions)text+=L"品牌,"+csvInfoQuote(s)+L"\r\n";for(auto& s:kindOptions)text+=L"种类,"+csvInfoQuote(s)+L"\r\n";writeText(path,"\xef\xbb\xbf"+utf8(text));}
@@ -31,7 +31,7 @@ static void syncInfoExportButton(InfoDialog& d){EnableWindow(GetDlgItem(d.win,ID
 static void invalidateInfoConfirmation(InfoDialog& d){if(d.confirm)SendMessageW(d.confirm,BM_SETCHECK,BST_UNCHECKED,0);syncInfoExportButton(d);}
 static void validateInfoDialog(InfoDialog& d){collectInfo(d);validateSampleInfo(d.rows);if(d.exporting){orderedSampleInfo(a.series,d.rows);if(!checked(d.confirm))throw std::runtime_error(u8"请核对图像上的编号及对应内容，并勾选确认后导出。");}}
 static void fillInfoCombo(HWND combo,const std::vector<wstring>& options,const wstring& value){SendMessageW(combo,CB_RESETCONTENT,0,0);for(auto& s:options)SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)s.c_str());SetWindowTextW(combo,value.c_str());}
-static wstring infoRange(size_t i){if(i>=a.series.size())return L"选点后按编号核对";auto& s=a.series[i];if(s.width*s.height==1)return L"("+std::to_wstring(s.x)+L", "+std::to_wstring(s.y)+L")";return L"("+std::to_wstring(s.x)+L","+std::to_wstring(s.y)+L")–("+std::to_wstring(s.x+s.width-1)+L","+std::to_wstring(s.y+s.height-1)+L")";}
+static wstring infoRange(size_t i){if(i>=a.series.size())return L"选点后按编号核对";auto& s=a.series[i];if(s.circle.active())return L"圆心 ("+std::to_wstring(s.circle.x)+L", "+std::to_wstring(s.circle.y)+L")  半径 "+std::to_wstring(s.circle.radius);if(s.width*s.height==1)return L"("+std::to_wstring(s.x)+L", "+std::to_wstring(s.y)+L")";return L"("+std::to_wstring(s.x)+L","+std::to_wstring(s.y)+L")–("+std::to_wstring(s.x+s.width-1)+L","+std::to_wstring(s.y+s.height-1)+L")";}
 static void buildInfoRows(InfoDialog& d){
     d.filtering=true;for(auto& c:d.edits)for(HWND h:{c.id,c.range,c.brand,c.kind,c.target,c.copy})if(h)DestroyWindow(h);d.edits.clear();
     for(size_t i=0;i<d.rows.size();i++){
@@ -61,14 +61,16 @@ static void loadRowsIntoInfo(InfoDialog& d,const std::vector<SampleInfo>& rows,c
     SendMessageW(GetDlgItem(d.win,INFO_MANUAL),BM_SETCHECK,BST_UNCHECKED,0);SendMessageW(GetDlgItem(d.win,INFO_LOAD),BM_SETCHECK,BST_CHECKED,0);buildInfoRows(d);invalidateInfoConfirmation(d);
 }
 static void paintInfoPreview(HDC dc){
-    RECT box={728,10,906,158};fill(dc,box,RGB(23,33,47));if(!a.loaded||a.image.pixels.empty()){text(dc,box,L"可先准备对应表",RGB(200,211,225),a.small,DT_CENTER|DT_VCENTER|DT_SINGLELINE);return;}
-    double f=std::min(174./a.image.width,144./a.image.height);int w=(int)(a.image.width*f),h=(int)(a.image.height*f),x=728+(178-w)/2,y=10+(148-h)/2;
-    BITMAPINFO bi={};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=a.image.width;bi.bmiHeader.biHeight=-a.image.height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;
-    StretchDIBits(dc,x,y,w,h,0,0,a.image.width,a.image.height,a.image.pixels.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
-    for(size_t i=0;i<a.series.size();i++){auto& s=a.series[i];int px=x+(int)((s.x+.5)*w/a.d.h.samples),py=y+(int)((s.y+.5)*h/a.d.h.lines);HPEN pen=CreatePen(PS_SOLID,2,COLORS[i%6]);auto old=SelectObject(dc,pen);auto brush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
-        if(s.width*s.height>1)Rectangle(dc,px,py,x+(int)((s.x+s.width)*w/a.d.h.samples),y+(int)((s.y+s.height)*h/a.d.h.lines));else {MoveToEx(dc,px-4,py,0);LineTo(dc,px+5,py);MoveToEx(dc,px,py-4,0);LineTo(dc,px,py+5);}
-        SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(pen);RECT label={std::min(px+4,858),std::max(10,py-14),906,std::max(10,py-14)+18};text(dc,label,sampleId(s.label),COLORS[i%6],a.small);
-    }
+    RECT box={728,10,906,158};fill(dc,box,RGB(23,33,47));if(!a.loaded||a.rotated.pixels.empty()){text(dc,box,L"可先准备对应表",RGB(200,211,225),a.small,DT_CENTER|DT_VCENTER|DT_SINGLELINE);return;}
+    const auto& img=a.rotated;
+    double f=std::min(174./img.width,144./img.height);int w=std::max(1,int(img.width*f)),h=std::max(1,int(img.height*f)),x=728+(178-w)/2,y=10+(148-h)/2;
+    BITMAPINFO bi={};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=img.width;bi.bmiHeader.biHeight=-img.height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;
+    StretchDIBits(dc,x,y,w,h,0,0,img.width,img.height,img.pixels.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
+    const int saved=SaveDC(dc);
+    IntersectClipRect(dc,box.left,box.top,box.right,box.bottom);
+    for(size_t i=0;i<a.series.size();i++)
+        selectionMark(dc,{x,y,x+w,y+h},a.rotation,a.series[i],COLORS[i%6],sampleId(a.series[i].label),true);
+    if(saved)RestoreDC(dc,saved);
 }
 static LRESULT CALLBACK infoProc(HWND win,UINT msg,WPARAM wp,LPARAM lp){
     auto d=(InfoDialog*)GetWindowLongPtrW(win,GWLP_USERDATA);if(msg==WM_NCCREATE){d=(InfoDialog*)((CREATESTRUCTW*)lp)->lpCreateParams;d->win=win;SetWindowLongPtrW(win,GWLP_USERDATA,(LONG_PTR)d);}if(!d)return DefWindowProcW(win,msg,wp,lp);
@@ -115,7 +117,7 @@ static HWND createInfoWindow(InfoDialog& d){
     WNDCLASSEXW c={};c.cbSize=sizeof c;c.hInstance=GetModuleHandleW(0);c.hCursor=LoadCursorW(0,IDC_ARROW);c.hbrBackground=a.bg;c.lpfnWndProc=infoProc;c.lpszClassName=L"HSILite.SampleInfo";RegisterClassExW(&c);
     RECT r={0,0,924,577};AdjustWindowRectEx(&r,WS_CAPTION|WS_SYSMENU|WS_POPUP,FALSE,WS_EX_DLGMODALFRAME);RECT owner;GetWindowRect(a.win,&owner);
     RECT work;SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);int w=r.right-r.left,h=r.bottom-r.top,x=std::max(work.left,std::min(work.right-w,owner.left+(owner.right-owner.left-w)/2)),y=std::max(work.top,std::min(work.bottom-h,owner.top+(owner.bottom-owner.top-h)/2));
-    return CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,c.lpszClassName,d.exporting?L"V3.10 · 样本信息与导出确认":L"V3.10 · 样本对应表",WS_CAPTION|WS_SYSMENU|WS_POPUP,x,y,w,h,a.win,0,c.hInstance,&d);
+    return CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,c.lpszClassName,d.exporting?L"V3.11.1 · 样本信息与导出确认":L"V3.11.1 · 样本对应表",WS_CAPTION|WS_SYSMENU|WS_POPUP,x,y,w,h,a.win,0,c.hInstance,&d);
 }
 static InfoDialog makeInfoDialog(bool exporting){
     InfoDialog d;d.exporting=exporting;d.source=savedSamplePath;d.fromFile=!d.source.empty();d.brands=brandOptions;d.kinds=kindOptions;

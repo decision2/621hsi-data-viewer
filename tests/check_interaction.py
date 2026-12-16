@@ -1,26 +1,90 @@
-"""Run the mouse-wheel and selection undo checks on a small paired ENVI cube."""
+"""Check interaction, circular sampling, and the five-file export on paired ENVI cubes."""
 
 import argparse
+import csv
+import math
 from pathlib import Path
+from statistics import fmean, pstdev
 import struct
 import subprocess
+from tempfile import mkdtemp
 
 
-def make_fixture(folder):
+WIDTH, HEIGHT, BANDS = 144, 100, 4
+INVALID = (102, 55)
+
+
+def value(x, y, band):
+    return x + 9 * y + 1000 * band
+
+
+def make_fixture(folder, layout):
     folder.mkdir(parents=True, exist_ok=True)
     header = (
-        "ENVI\nsamples = 12\nlines = 10\nbands = 4\n"
-        "data type = 12\ninterleave = bsq\nbyte order = 0\n"
+        f"ENVI\nsamples = {WIDTH}\nlines = {HEIGHT}\nbands = {BANDS}\n"
+        f"data type = 12\ninterleave = {layout}\nbyte order = 0\n"
         "wavelength = {900, 1000, 1100, 1200}\nwavelength units = nm\n"
+        "data ignore value = 65535\n"
     )
-    values = list(range(12 * 10 * 4))
-    for stem, data, extra in (
-        ("sample", values, ""),
-        ("REFLECTANCE_sample", [2 * v for v in values], "reflectance scale factor = 10000\n"),
+    pixels = range(WIDTH)
+    lines = range(HEIGHT)
+    bands = range(BANDS)
+    coordinates = {
+        "bsq": [(x, y, b) for b in bands for y in lines for x in pixels],
+        "bil": [(x, y, b) for y in lines for b in bands for x in pixels],
+        "bip": [(x, y, b) for y in lines for x in pixels for b in bands],
+    }[layout]
+    for stem, multiplier, extra in (
+        ("sample", 1, ""),
+        ("REFLECTANCE_sample", 2, "reflectance scale factor = 10000\n"),
     ):
+        data = [65535 if (x, y) == INVALID else multiplier * value(x, y, b)
+                for x, y, b in coordinates]
         (folder / f"{stem}.hdr").write_text(header + extra, encoding="ascii")
         (folder / f"{stem}.raw").write_bytes(struct.pack(f"<{len(data)}H", *data))
     return folder / "sample.hdr"
+
+
+def verify_outputs(out):
+    first = out / "sample_光谱数据"
+    second = out / "sample_光谱数据_2"
+    expected = {"光谱数据.csv", "逐波段统计.csv", "光谱曲线.png", "选点标注图.png", "原图.png"}
+    assert {item.name for item in first.iterdir()} == expected
+    assert {item.name for item in second.iterdir()} == expected
+    assert all((first / name).read_bytes() == (second / name).read_bytes() for name in expected)
+    with (first / "逐波段统计.csv").open(encoding="utf-8-sig", newline="") as file:
+        rows = list(csv.DictReader(file))
+    with (first / "光谱数据.csv").open(encoding="utf-8-sig", newline="") as file:
+        matrix = list(csv.reader(file))
+    assert len(rows) == 3 * BANDS and len(matrix) == 4
+    areas = [
+        [(15, 20)],
+        [(x, y) for y in range(53, 62) for x in range(38, 47)],
+        [(x, y) for y in range(43, 68) for x in range(88, 113)
+         if (x - 100) ** 2 + (y - 55) ** 2 <= 12 ** 2 and (x, y) != INVALID],
+    ]
+    assert matrix[3][0] == "ROI2 (cx=100,cy=55,r=12)"
+    for i, area in enumerate(areas):
+        for band in range(BANDS):
+            data = [value(x, y, band) * 2 / 10000 for x, y in area]
+            row = rows[i * BANDS + band]
+            assert row["形状"] == ("点", "矩形", "圆形")[i]
+            assert row["品牌"] == ("金龙鱼", "海禾", "山谷")[i]
+            assert row["种类"] == ("低筋", "中筋", "高筋")[i]
+            assert row["目标值"] == ("10", "1", "2.5")[i]
+            assert row["读数文件"] == "REFLECTANCE_sample.raw"
+            assert int(row["有效像素数"]) == len(data)
+            assert math.isclose(float(row["均值"]), fmean(data), abs_tol=1e-12)
+            assert math.isclose(float(row["总体标准差"]), pstdev(data), abs_tol=1e-12)
+            assert math.isclose(float(matrix[i + 1][band + 1]), fmean(data), abs_tol=1e-12)
+    def dimensions(name):
+        png = (first / name).read_bytes()
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        return struct.unpack(">II", png[16:24])
+
+    assert dimensions("选点标注图.png") == dimensions("原图.png") == (WIDTH, HEIGHT)
+    assert dimensions("光谱曲线.png")[0] > WIDTH
+    assert (first / "选点标注图.png").read_bytes() != (first / "原图.png").read_bytes()
 
 
 def main():
@@ -28,16 +92,21 @@ def main():
     parser.add_argument("--exe", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    out = args.out.resolve()
-    source = make_fixture(out / "fixture")
-    result = subprocess.run(
-        [str(args.exe.resolve()), "--self-test-interaction", str(source), str(out)],
-        timeout=60,
-    )
-    report = (out / "interaction-report.txt").read_text(encoding="utf-8")
-    print(report.strip())
-    if result.returncode or not report.startswith("PASS:"):
-        raise SystemExit(1)
+    args.out.mkdir(parents=True, exist_ok=True)
+    run = Path(mkdtemp(prefix="run-", dir=args.out.resolve()))
+    for layout in ("bsq", "bil", "bip"):
+        out = run / layout
+        source = make_fixture(out / "fixture", layout)
+        result = subprocess.run(
+            [str(args.exe.resolve()), "--self-test-interaction", str(source), str(out)],
+            timeout=60,
+        )
+        report = (out / "interaction-report.txt").read_text(encoding="utf-8")
+        print(layout, report.strip())
+        if result.returncode or not report.startswith("PASS:"):
+            raise SystemExit(1)
+        verify_outputs(out)
+    print("Exported files verified at", run)
 
 
 if __name__ == "__main__":

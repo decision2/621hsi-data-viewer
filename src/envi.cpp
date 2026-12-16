@@ -212,9 +212,28 @@ std::vector<double> Cube::band(int b,int step,volatile LONG* cancel) {
     }
     return out;
 }
-Spectrum Cube::spectrum(int x,int y,int width,int height,volatile LONG* cancel) {
-    auto& h=d.h;if(x<0||y<0||width<1||height<1||x>h.samples-width||y>h.lines-height)throw std::runtime_error("Invalid pixel/ROI bounds");
-    Spectrum s;s.x=x;s.y=y;s.width=width;s.height=height;s.mean.assign(h.bands,0);s.sd.assign(h.bands,0);s.count.assign(h.bands,0);
+Spectrum Cube::spectrum(int x,int y,int width,int height,volatile LONG* cancel,const RoiCircle& circle) {
+    const auto& h=d.h;
+    if (circle.active()) {
+        if (circle.x<0 || circle.y<0 || circle.x>=h.samples || circle.y>=h.lines)
+            throw std::runtime_error("Invalid circle center");
+        x=std::max<int64_t>(0, int64_t(circle.x)-circle.radius);
+        y=std::max<int64_t>(0, int64_t(circle.y)-circle.radius);
+        width=std::min<int64_t>(h.samples, int64_t(circle.x)+circle.radius+1)-x;
+        height=std::min<int64_t>(h.lines, int64_t(circle.y)+circle.radius+1)-y;
+    }
+    if(x<0||y<0||width<1||height<1||x>h.samples-width||y>h.lines-height)throw std::runtime_error("Invalid pixel/ROI bounds");
+    Spectrum s;s.x=x;s.y=y;s.width=width;s.height=height;s.circle=circle;s.mean.assign(h.bands,0);s.sd.assign(h.bands,0);s.count.assign(h.bands,0);
+    std::vector<std::array<int,2>> spans(height, {x, x+width});
+    if (circle.active()) {
+        const int64_t radius2=int64_t(circle.radius)*circle.radius;
+        for (int row=0;row<height;++row) {
+            const int64_t dy=y+row-circle.y;
+            const int dx=static_cast<int>(std::sqrt(static_cast<double>(radius2-dy*dy)));
+            spans[row]={int(std::max<int64_t>(x,int64_t(circle.x)-dx)),
+                        int(std::min<int64_t>(x+width,int64_t(circle.x)+dx+1))};
+        }
+    }
     auto add=[&](int b,double v){if(!std::isfinite(v))return;uint64_t n=++s.count[b];double delta=v-s.mean[b];s.mean[b]+=delta/n;s.sd[b]+=delta*(v-s.mean[b]);};
     auto canceled=[&](){if(cancel&&InterlockedCompareExchange(cancel,0,0))throw std::runtime_error("Cancelled");};
     if(width==1&&height==1) {
@@ -223,11 +242,18 @@ Spectrum Cube::spectrum(int x,int y,int width,int height,volatile LONG* cancel) 
     } else if(h.interleave=="bil"||h.interleave=="bip") {
         uint64_t row64=(uint64_t)h.samples*h.bands*h.bytes;if(row64>128*1024*1024)throw std::runtime_error("Data row exceeds 128 MB buffer limit");size_t row=(size_t)row64;buffer.resize(row);
         for(int iy=y;iy<y+height;iy++) {canceled();readAt(h.offset+index(0,iy,0)*h.bytes,buffer.data(),row);
-            for(int b=0;b<h.bands;b++)for(int ix=x;ix<x+width;ix++){size_t pos=h.interleave=="bil"?((size_t)b*h.samples+ix):((size_t)ix*h.bands+b);add(b,decode(buffer.data()+pos*h.bytes));}
+            const auto& span=spans[iy-y];
+            for(int b=0;b<h.bands;b++)for(int ix=span[0];ix<span[1];ix++){size_t pos=h.interleave=="bil"?((size_t)b*h.samples+ix):((size_t)ix*h.bands+b);add(b,decode(buffer.data()+pos*h.bytes));}
         }
     } else {
         size_t row=(size_t)width*h.bytes;if(row>128*1024*1024)throw std::runtime_error("Data row exceeds buffer limit");buffer.resize(row);
-        for(int b=0;b<h.bands;b++)for(int iy=y;iy<y+height;iy++){canceled();readAt(h.offset+index(x,iy,b)*h.bytes,buffer.data(),row);for(int ix=0;ix<width;ix++)add(b,decode(buffer.data()+ix*h.bytes));}
+        for(int b=0;b<h.bands;b++)for(int iy=y;iy<y+height;iy++){
+            canceled();
+            const auto& span=spans[iy-y];
+            const int pixels=span[1]-span[0];
+            readAt(h.offset+index(span[0],iy,b)*h.bytes,buffer.data(),size_t(pixels)*h.bytes);
+            for(int ix=0;ix<pixels;ix++)add(b,decode(buffer.data()+ix*h.bytes));
+        }
     }
     for(int b=0;b<h.bands;b++){if(!s.count[b])s.mean[b]=s.sd[b]=NaN;else s.sd[b]=sqrt(std::max(0.0,s.sd[b]/s.count[b]));}return s;
 }
@@ -407,7 +433,8 @@ void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<S
     const double divisor=reflectance?d.h.scale:1.;
     for(size_t i=0;i<series.size();i++){const auto& s=series[i];
         std::string label=utf8(s.label);label.erase(std::remove(label.begin(),label.end(),' '),label.end());
-        if(s.width==1&&s.height==1)label+=" (x="+std::to_string(s.x)+",y="+std::to_string(s.y)+")";
+        if(s.circle.active())label+=" (cx="+std::to_string(s.circle.x)+",cy="+std::to_string(s.circle.y)+",r="+std::to_string(s.circle.radius)+")";
+        else if(s.width==1&&s.height==1)label+=" (x="+std::to_string(s.x)+",y="+std::to_string(s.y)+")";
         else label+=" (x1="+std::to_string(s.x)+",y1="+std::to_string(s.y)+",x2="+std::to_string(s.x+s.width-1)+",y2="+std::to_string(s.y+s.height-1)+")";
         out<<quote(label);
         for(int b=0;b<d.h.bands;b++){out<<',';if(std::isfinite(s.mean[b]))out<<s.mean[b]/divisor;}
@@ -415,8 +442,38 @@ void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<S
     }
     writeText(path,out.str());
 }
-// Development diagnostics retain counts and SD for independent numeric checks.
-// The GUI exports only the sample-by-wavelength matrix above.
+void exportBandStatistics(const std::wstring& path,const Dataset& d,const std::vector<Spectrum>& series,
+                          bool reflectance,const std::vector<SampleInfo>& samples) {
+    const double divisor=reflectance?d.h.scale:1.;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out<<"\xef\xbb\xbf"<<utf8(L"样本编号,品牌,种类,目标值,形状,x,y,宽,高,圆心x,圆心y,半径,波段号,波长,波长单位,均值,总体标准差,有效像素数,数值类型,读数文件")<<"\r\n";
+    out<<std::setprecision(17);
+    for(size_t i=0;i<series.size();++i){
+        const auto& s=series[i];
+        const auto& sample=samples.at(i);
+        const auto& circle=s.circle;
+        std::ostringstream row;
+        row.imbue(std::locale::classic());
+        row<<quote(utf8(sample.id))<<','<<quote(utf8(sample.brand))<<','<<quote(utf8(sample.kind))<<','<<quote(utf8(sample.target))
+           <<','<<utf8(circle.active()?L"圆形":s.width>1||s.height>1?L"矩形":L"点")
+           <<','<<s.x<<','<<s.y<<','<<s.width<<','<<s.height<<',';
+        if(circle.active())row<<circle.x<<','<<circle.y<<','<<circle.radius;
+        else row<<",,";
+        const std::string prefix=row.str();
+        for(int b=0;b<d.h.bands;++b){
+            out<<prefix<<','<<b+1<<',';
+            if(!d.h.wavelengths.empty())out<<d.h.wavelengths[b];
+            out<<','<<quote(utf8(d.h.unit))<<',';
+            if(std::isfinite(s.mean[b]))out<<s.mean[b]/divisor;
+            out<<',';
+            if(std::isfinite(s.sd[b]))out<<s.sd[b]/divisor;
+            out<<','<<s.count[b]<<','<<utf8(reflectance?L"反射率":L"原始存储值")<<','<<quote(utf8(basename(d.dataPath)))<<"\r\n";
+        }
+    }
+    writeText(path,out.str());
+}
+// Development diagnostics in the original inspection format.
 static void exportDiagnosticSpectra(const std::wstring& path,const Dataset& d,const std::vector<Spectrum>& series) {
     std::ostringstream out;out.imbue(std::locale::classic());out<<"\xef\xbb\xbf";
     out<<"Source,"<<quote(utf8(d.dataPath))<<"\r\nHeader,"<<quote(utf8(d.headerPath))<<"\r\nHeader_inferred,"<<(d.h.inferred?"true":"false")<<"\r\n";
