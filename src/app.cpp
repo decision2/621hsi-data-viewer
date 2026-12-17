@@ -17,8 +17,14 @@
 using namespace hsi;
 using std::wstring;
 const COLORREF BG=RGB(243,246,250),INK=RGB(30,48,70),MUTED=RGB(100,115,132);
-const COLORREF COLORS[]={RGB(17,151,180),RGB(237,139,50),RGB(138,92,205),RGB(56,164,108),RGB(218,78,114),RGB(83,123,227)};
-enum { OPEN=101,FOLDER,EXPORT_DATA,EXPORTPNG,HELP,FILES,FILTER,MODE,BANDR,BANDG,BANDB,STRETCH,APPLY,TOOL,FIT,ONE,ROTATE,CLEAR,SCALE,SHOWSD,CANCEL,BANDSLIDER,HSI_PREV,HSI_NEXT,SAMPLEINFO,UNDO_SELECTION };
+const COLORREF COLORS[]={
+    RGB(17,151,180),RGB(237,139,50),RGB(138,92,205),RGB(56,164,108),RGB(218,78,114),
+    RGB(83,123,227),RGB(161,113,27),RGB(216,49,48),RGB(81,104,47),RGB(21,118,137),
+    RGB(114,41,104),RGB(138,73,35),RGB(41,63,149),RGB(200,84,24),RGB(25,127,64),
+    RGB(169,67,151),RGB(209,161,29),RGB(74,143,228),RGB(125,45,63),RGB(113,120,137)
+};
+static_assert(sizeof(COLORS)/sizeof(COLORS[0])==MaxSelections,"one color per selection");
+enum { OPEN=101,FOLDER,EXPORT_DATA,EXPORTPNG,HELP,FILES,FILTER,MODE,BANDR,BANDG,BANDB,STRETCH,APPLY,TOOL,FIT,ONE,ROTATE,CLEAR,SCALE,SHOWSD,CANCEL,BANDSLIDER,HSI_PREV,HSI_NEXT,SAMPLEINFO,UNDO_SELECTION,PLOT_SNV,PLOT_RESET };
 enum { DONE=WM_APP+1, INITIAL=WM_APP+2, PROBE_DONE=WM_APP+3, ATLAS_DONE=WM_APP+4, ATLAS_BAND_READY=WM_APP+5 };
 enum SelectionTool { PanTool, PointTool, RectangleTool, CircleTool };
 struct PixelProbe { HWND win;Dataset data;int x=0,y=0,band=0;unsigned generation=0;double divisor=1,value=0;bool reflectance=false;wstring error; };
@@ -39,8 +45,17 @@ static Dataset pairedReflectance(const Dataset& d) {
     return Dataset();
 }
 struct CachedFrame { wstring key;Image image; };
-struct RemovedSelection { Spectrum raw, reflectance; };
-static const size_t selectionLimit = 6;
+struct PlotAxis {
+    double first=0,span=1;
+    void moveTo(double start,double size) {
+        span=size;
+        first=std::max(0.,std::min(1.-span,start));
+    }
+    void zoom(double factor,double cursor){
+        const double size=std::max(1./100,std::min(1.,span*factor));
+        moveTo(first+cursor*(span-size),size);
+    }
+};
 struct AtlasJob {
     HWND window = nullptr;
     HANDLE thread = nullptr;
@@ -59,7 +74,9 @@ struct App {
     std::vector<wstring> paths,visible;
     FolderHistory openFolders, exportFolders;
     Dataset d,refD;Image image,rotated;std::vector<Spectrum> series,refSeries;
-    std::deque<RemovedSelection> evictedSelections;
+    PlotAxis plotX,plotY;
+    bool snvEnabled=false,plotDragging=false;
+    POINT plotLast={};
     PreviewAtlas atlas;
     std::unique_ptr<AtlasJob> atlasJob;
     bool atlasRequested = false;
@@ -150,6 +167,8 @@ static void updateSelectionButtons() {
     const bool hasSelection = a.loaded && !a.busy && !a.series.empty();
     EnableWindow(GetDlgItem(a.win, EXPORT_DATA), hasSelection);
     EnableWindow(GetDlgItem(a.win, UNDO_SELECTION), hasSelection);
+    EnableWindow(GetDlgItem(a.win, PLOT_SNV), hasSelection);
+    EnableWindow(GetDlgItem(a.win, PLOT_RESET), hasSelection);
 }
 static void setBusy(bool busy) {
     a.busy=busy;for(HWND h:a.controls)EnableWindow(h,!busy);
@@ -161,6 +180,7 @@ static void setBusy(bool busy) {
     if(busy)SendMessageW(a.progress,PBM_SETMARQUEE,TRUE,30);
     else {EnableWindow(a.scale,a.loaded);EnableWindow(a.band[1],selection(a.mode)==0);EnableWindow(a.band[2],selection(a.mode)==0);EnableWindow(GetDlgItem(a.win,EXPORTPNG),a.loaded);}
     updateSelectionButtons();
+    EnableWindow(a.sd,!busy&&!a.snvEnabled);
 }
 static void start(Job* j,const wstring& message) {
     if(a.busy){delete j;return;}a.active=j->type;if(j->type==Render)++a.renderStarts;InterlockedExchange(&a.cancel,0);status(message);setBusy(true);
@@ -409,7 +429,7 @@ static void paintImage(HWND win,HDC dc) {
     if(!a.loaded){RECT title={20,rc.bottom/2-40,rc.right-20,rc.bottom/2};text(dc,title,L"打开一个高光谱数据文件",RGB(224,233,241),a.title,DT_CENTER|DT_VCENTER|DT_SINGLELINE);title.top+=50;title.bottom+=50;text(dc,title,L"支持 HDR + RAW / DAT · 可直接拖入文件或文件夹",RGB(147,164,182),a.font,DT_CENTER|DT_SINGLELINE);return;}
     RECT r=imageRect();BITMAPINFO bi={};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=a.rotated.width;bi.bmiHeader.biHeight=-a.rotated.height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
     SetStretchBltMode(dc,COLORONCOLOR);StretchDIBits(dc,r.left,r.top,r.right-r.left,r.bottom-r.top,0,0,a.rotated.width,a.rotated.height,a.rotated.pixels.data(),&bi,DIB_RGB_COLORS,SRCCOPY);
-    for(size_t i=0;i<a.series.size();i++)selectionMark(dc,r,a.rotation,a.series[i],COLORS[i%6],a.series[i].label);
+    for(size_t i=0;i<a.series.size();i++)selectionMark(dc,r,a.rotation,a.series[i],COLORS[i],a.series[i].label);
     if(a.selecting){
         Spectrum area;
         if(a.dragTool==CircleTool)area.circle=draggedCircle();
@@ -465,7 +485,7 @@ static LRESULT CALLBACK imageProc(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_SIZE:InvalidateRect(win,0,FALSE);return 0;
     case WM_MOUSEWHEEL:zoomImage(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, GET_WHEEL_DELTA_WPARAM(wp));return 0;
     case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:if(a.loaded&&!a.busy){a.panning=true;a.down=a.last=POINT{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};imageRect();a.fit=false;SetCapture(win);}return 0;
-    case WM_LBUTTONDOWN:if(a.loaded&&!a.busy){a.dragTool=selection(a.tool);if(a.dragTool==PanTool){a.panning=true;a.down=a.last=POINT{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};imageRect();a.fit=false;SetCapture(win);return 0;}POINT p;if(imagePoint(GET_X_LPARAM(lp),GET_Y_LPARAM(lp),p)){a.down={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};a.roiA=a.roiB=p;a.dragging=true;a.selecting=a.dragTool==RectangleTool||a.dragTool==CircleTool;SetCapture(win);}}return 0;
+    case WM_LBUTTONDOWN:if(a.loaded&&!a.busy){a.dragTool=selection(a.tool);if(a.dragTool==PanTool){a.panning=true;a.down=a.last=POINT{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};imageRect();a.fit=false;SetCapture(win);return 0;}if(a.series.size()>=MaxSelections){status(L"已选满 20 个点或 ROI，请先导出或撤销选点。");return 0;}POINT p;if(imagePoint(GET_X_LPARAM(lp),GET_Y_LPARAM(lp),p)){a.down={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};a.roiA=a.roiB=p;a.dragging=true;a.selecting=a.dragTool==RectangleTool||a.dragTool==CircleTool;SetCapture(win);}}return 0;
     case WM_MOUSEMOVE:{POINT pt={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         if(a.panning){a.panX+=pt.x-a.last.x;a.panY+=pt.y-a.last.y;a.last=pt;InvalidateRect(win,0,FALSE);}
         else if(a.selecting){imagePoint(pt.x,pt.y,a.roiB,true);InvalidateRect(win,0,FALSE);}
@@ -490,21 +510,43 @@ static LRESULT CALLBACK imageProc(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
     return DefWindowProcW(win,msg,wp,lp);
 }
 static double plottedValue(const Spectrum& spectrum,int band){return (selection(a.sd)==2?spectrum.sd[band]:spectrum.mean[band])/divisor();}
-static void paintPlot(HDC dc,const RECT& rc,bool exportMean=false) {
+static int plotLegendColumns(const RECT& rc){return std::max(1L,(rc.right-24)/52);}
+static RECT plotArea(const RECT& rc,bool exportMean=false) {
+    const int columns=plotLegendColumns(rc);
+    const int rows=exportMean?0:(int(displayedSeries().size())+columns-1)/columns;
+    const LONG top=40+rows*16;
+    return {74,top,std::max(75L,rc.right-24),std::max(top+1,rc.bottom-42)};
+}
+static void paintPlot(HDC dc,const RECT& rc,bool exportMean=false,bool exportSnv=false) {
     fill(dc,rc,RGB(255,255,255));
-    const bool onlySD=!exportMean&&selection(a.sd)==2;
+    const bool useSnv=exportMean?exportSnv:a.snvEnabled;
+    const bool onlySD=!exportMean&&!useSnv&&selection(a.sd)==2;
     const bool cursorVisible=!exportMean&&a.shownGray;
-    RECT title={14,6,rc.right-14,34};text(dc,title,onlySD?L"区域标准差光谱":L"完整光谱",INK,a.bold);
-    if(displayedSeries().empty()){RECT hint={10,70,rc.right-10,rc.bottom-20};text(dc,hint,L"默认左键平移、鼠标查值；切换「固定选点」或「框选 ROI」提取光谱。",MUTED,a.font,DT_CENTER|DT_WORDBREAK);return;}
+    const auto& series=displayedSeries();
+    RECT title={14,6,rc.right-14,31};text(dc,title,useSnv?L"SNV 光谱":onlySD?L"区域标准差光谱":L"完整光谱",INK,a.bold);
+    if(series.empty()){RECT hint={10,60,rc.right-10,rc.bottom-18};text(dc,hint,L"选一个点或 ROI，即可查看完整光谱。",MUTED,a.font,DT_CENTER|DT_WORDBREAK);return;}
     double xmin=1,xmax=a.d.h.bands;
     if(!a.d.h.wavelengths.empty()){auto mm=std::minmax_element(a.d.h.wavelengths.begin(),a.d.h.wavelengths.end());xmin=*mm.first;xmax=*mm.second;}
     if(xmax<=xmin)xmax=xmin+1;
-    double ymin=1e300,ymax=-1e300,div=divisor();bool sd=!exportMean&&selection(a.sd)==1;
-    auto plotValue=[&](const Spectrum& s,int b){return (onlySD?s.sd[b]:s.mean[b])/div;};
-    for(const auto& s:displayedSeries())for(size_t b=0;b<s.mean.size();b++)if(std::isfinite(s.mean[b])){double span=sd?s.sd[b]:0;ymin=std::min(ymin,plotValue(s,(int)b)-span/div);ymax=std::max(ymax,plotValue(s,(int)b)+span/div);}
-    if(ymax<ymin){RECT hint={20,65,rc.right-20,rc.bottom-20};text(dc,hint,L"该区域没有有效数值。",MUTED);return;}
+    double ymin=1e300,ymax=-1e300,div=divisor();
+    const bool sd=!exportMean&&!useSnv&&selection(a.sd)==1;
+    std::vector<std::vector<double>> snvValues;
+    if(useSnv)for(const auto& s:series)snvValues.push_back(standardNormalVariate(s.mean));
+    auto plotValue=[&](size_t k,int b){return useSnv?snvValues[k][b]:(onlySD?series[k].sd[b]:series[k].mean[b])/div;};
+    for(size_t k=0;k<series.size();++k)for(size_t b=0;b<series[k].mean.size();++b){
+        const double v=plotValue(k,int(b));
+        if(!std::isfinite(v))continue;
+        const double span=sd?series[k].sd[b]/div:0;
+        ymin=std::min(ymin,v-span);ymax=std::max(ymax,v+span);
+    }
+    if(ymax<ymin){RECT hint={20,65,rc.right-20,rc.bottom-20};text(dc,hint,useSnv?L"SNV 需要至少两个有效波段，且光谱值不能全相同。":L"该区域没有有效数值。",MUTED);return;}
     double pad=std::max(1e-6,(ymax-ymin)*0.1);if(ymax==ymin)pad=std::max(1.0,std::abs(ymax)*0.1);ymin-=pad;ymax+=pad;if(onlySD)ymin=std::max(0.0,ymin);
-    RECT gr={74,64,std::max(75L,rc.right-24),std::max(65L,rc.bottom-48)};
+    if(!exportMean){
+        const double dx=xmax-xmin,dy=ymax-ymin;
+        xmin+=dx*a.plotX.first;xmax=xmin+dx*a.plotX.span;
+        ymin+=dy*a.plotY.first;ymax=ymin+dy*a.plotY.span;
+    }
+    const RECT gr=plotArea(rc,exportMean);
     auto X=[&](double v){return (int)(gr.left+(v-xmin)/(xmax-xmin)*(gr.right-gr.left));};
     auto Y=[&](double v){return (int)(gr.bottom-(v-ymin)/(ymax-ymin)*(gr.bottom-gr.top));};
     for(int i=0;i<=4;i++){
@@ -513,11 +555,13 @@ static void paintPlot(HDC dc,const RECT& rc,bool exportMean=false) {
         int x=gr.left+(gr.right-gr.left)*i/4;RECT lab={x-38,gr.bottom+6,x+38,gr.bottom+25};text(dc,lab,number(xmin+(xmax-xmin)*i/4,6),MUTED,a.small,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
     }
     Gdiplus::Graphics g(dc);g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetClip(Gdiplus::Rect(gr.left,gr.top,gr.right-gr.left+1,gr.bottom-gr.top+1));
     int selected=std::max(0,std::min(a.d.h.bands-1,a.shownBands[0]));
     double selectedX=a.d.h.wavelengths.empty()?selected+1:a.d.h.wavelengths[selected];
-    if(cursorVisible){Gdiplus::Pen cursor(Gdiplus::Color(170,105,123,144),1.0f);cursor.SetDashStyle(Gdiplus::DashStyleDash);g.DrawLine(&cursor,(float)X(selectedX),(float)gr.top,(float)X(selectedX),(float)gr.bottom);}
-    for(size_t k=0;k<displayedSeries().size();k++) {
-        const Spectrum& s=displayedSeries()[k];COLORREF col=COLORS[k%6];Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(col),GetGValue(col),GetBValue(col)),1.8f);
+    const bool showCursor=cursorVisible&&selectedX>=xmin&&selectedX<=xmax;
+    if(showCursor){Gdiplus::Pen cursor(Gdiplus::Color(170,105,123,144),1.0f);cursor.SetDashStyle(Gdiplus::DashStyleDash);g.DrawLine(&cursor,(float)X(selectedX),(float)gr.top,(float)X(selectedX),(float)gr.bottom);}
+    for(size_t k=0;k<series.size();k++) {
+        const Spectrum& s=series[k];COLORREF col=COLORS[k];Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(col),GetGValue(col),GetBValue(col)),1.8f);
         if(sd&&s.width*s.height>1){
             // A translucent envelope expresses within-ROI variation without a fence of bars.
             std::vector<Gdiplus::PointF> segment;
@@ -531,46 +575,89 @@ static void paintPlot(HDC dc,const RECT& rc,bool exportMean=false) {
         }
         bool prev=false;Gdiplus::PointF last;
         for(int b=0;b<a.d.h.bands;b++){
-            double v=plotValue(s,b);if(!std::isfinite(v)){prev=false;continue;}double x=a.d.h.wavelengths.empty()?b+1:a.d.h.wavelengths[b];
+            double v=plotValue(k,b);if(!std::isfinite(v)){prev=false;continue;}double x=a.d.h.wavelengths.empty()?b+1:a.d.h.wavelengths[b];
             Gdiplus::PointF p((float)X(x),(float)Y(v));
             if(prev)g.DrawLine(&pen,last,p);else g.DrawEllipse(&pen,p.X-1,p.Y-1,2.0f,2.0f);last=p;prev=true;
         }
-        if(cursorVisible&&std::isfinite(s.mean[selected])){Gdiplus::SolidBrush dot(Gdiplus::Color(255,GetRValue(col),GetGValue(col),GetBValue(col)));g.FillEllipse(&dot,(float)X(selectedX)-3,(float)Y(plotValue(s,selected))-3,6.0f,6.0f);}
-        if(!exportMean){int spacing=std::max(48L,(rc.right-32)/6),lx=16+(int)k*spacing;RECT legend={lx,34,lx+spacing-2,55};text(dc,legend,s.label,col,a.small);}
+        if(showCursor&&std::isfinite(plotValue(k,selected))){Gdiplus::SolidBrush dot(Gdiplus::Color(255,GetRValue(col),GetGValue(col),GetBValue(col)));g.FillEllipse(&dot,(float)X(selectedX)-3,(float)Y(plotValue(k,selected))-3,6.0f,6.0f);}
+        if(!exportMean){
+            const int cols=plotLegendColumns(rc),step=std::max(52L,(rc.right-24)/cols);
+            const int lx=14+int(k%cols)*step,ly=27+int(k/cols)*16;
+            text(dc,{lx,ly,lx+step-2,ly+16},s.label,col,a.small);
+        }
     }
-    RECT ylabel={120,6,rc.right-12,32};wstring unit=scaled()?L"反射率":L"原始存储值";if(onlySD)unit+=L" SD";text(dc,ylabel,unit,MUTED,a.small,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
+    RECT ylabel={120,6,rc.right-12,30};wstring unit=useSnv?L"SNV（无量纲）":scaled()?L"反射率":L"原始存储值";if(onlySD)unit+=L" SD";text(dc,ylabel,unit,MUTED,a.small,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
     RECT xlabel={gr.left,rc.bottom-24,gr.right,rc.bottom-4};wstring xunit=a.d.h.wavelengths.empty()?L"波段序号（1 起）":L"波长"+(a.d.h.unit.empty()?L"（原始数值，单位未声明）":L" / "+a.d.h.unit);text(dc,xlabel,xunit,MUTED,a.small,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
-    if(cursorVisible){int lx=std::min<int>(gr.right-105,std::max<int>(gr.left,X(selectedX)+5));RECT label={lx,gr.top+3,lx+105,gr.top+22};fill(dc,label,RGB(250,252,255));text(dc,label,L"B"+std::to_wstring(selected+1)+L" · "+number(selectedX,7),MUTED,a.small);}
+    if(showCursor){int lx=std::min<int>(gr.right-105,std::max<int>(gr.left,X(selectedX)+5));RECT label={lx,gr.top+3,lx+105,gr.top+22};fill(dc,label,RGB(250,252,255));text(dc,label,L"B"+std::to_wstring(selected+1)+L" · "+number(selectedX,7),MUTED,a.small);}
 }
-static LRESULT CALLBACK plotProc(HWND win,UINT msg,WPARAM wp,LPARAM lp){if(msg==WM_ERASEBKGND)return 1;if(msg==WM_PAINT){PAINTSTRUCT ps;HDC dc=BeginPaint(win,&ps);RECT r;GetClientRect(win,&r);HDC mem=CreateCompatibleDC(dc);HBITMAP bm=CreateCompatibleBitmap(dc,std::max(1L,r.right),std::max(1L,r.bottom));auto old=SelectObject(mem,bm);paintPlot(mem,r);BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY);SelectObject(mem,old);DeleteObject(bm);DeleteDC(mem);EndPaint(win,&ps);return 0;}if(msg==WM_SIZE){InvalidateRect(win,0,FALSE);return 0;}return DefWindowProcW(win,msg,wp,lp);}
+static void resetPlotView(){
+    a.plotX=PlotAxis{};
+    a.plotY=PlotAxis{};
+    InvalidateRect(a.plotWin,nullptr,FALSE);
+}
+static LRESULT CALLBACK plotProc(HWND win,UINT msg,WPARAM wp,LPARAM lp){
+    switch(msg){
+    case WM_ERASEBKGND:return 1;
+    case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(win,&ps);RECT r;GetClientRect(win,&r);HDC mem=CreateCompatibleDC(dc);HBITMAP bm=CreateCompatibleBitmap(dc,std::max(1L,r.right),std::max(1L,r.bottom));auto old=SelectObject(mem,bm);paintPlot(mem,r);BitBlt(dc,0,0,r.right,r.bottom,mem,0,0,SRCCOPY);SelectObject(mem,old);DeleteObject(bm);DeleteDC(mem);EndPaint(win,&ps);return 0;}
+    case WM_SIZE:InvalidateRect(win,nullptr,FALSE);return 0;
+    case WM_LBUTTONDBLCLK:resetPlotView();return 0;
+    case WM_MOUSEWHEEL:
+    case WM_LBUTTONDOWN:
+    case WM_MOUSEMOVE:{
+        if(displayedSeries().empty())return 0;
+        RECT rc;GetClientRect(win,&rc);
+        const RECT graph=plotArea(rc);
+        POINT mouse={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        const double w=graph.right-graph.left,h=graph.bottom-graph.top;
+        if(msg==WM_MOUSEWHEEL){
+            ScreenToClient(win,&mouse);
+            if(!PtInRect(&graph,mouse))return 0;
+            const double factor=std::pow(1.2,-double(GET_WHEEL_DELTA_WPARAM(wp))/WHEEL_DELTA);
+            a.plotX.zoom(factor,(mouse.x-graph.left)/w);
+            a.plotY.zoom(factor,(graph.bottom-mouse.y)/h);
+        }else if(msg==WM_LBUTTONDOWN){
+            if(!PtInRect(&graph,mouse))return 0;
+            a.plotLast=mouse;a.plotDragging=true;SetCapture(win);
+        }else{
+            if(!a.plotDragging)return 0;
+            a.plotX.moveTo(a.plotX.first-(mouse.x-a.plotLast.x)*a.plotX.span/w,a.plotX.span);
+            a.plotY.moveTo(a.plotY.first+(mouse.y-a.plotLast.y)*a.plotY.span/h,a.plotY.span);
+            a.plotLast=mouse;
+        }
+        InvalidateRect(win,nullptr,FALSE);return 0;}
+    case WM_LBUTTONUP:if(a.plotDragging){a.plotDragging=false;ReleaseCapture();}return 0;
+    case WM_CAPTURECHANGED:a.plotDragging=false;return 0;
+    }
+    return DefWindowProcW(win,msg,wp,lp);
+}
 
 static void updateTable() {
-    ListView_DeleteAllItems(a.table);if(displayedSeries().empty())return;
+    ListView_DeleteAllItems(a.table);
+    LVCOLUMNW heading={};heading.mask=LVCF_TEXT;heading.pszText=(LPWSTR)(a.snvEnabled?L"SNV":L"均值");ListView_SetColumn(a.table,2,&heading);
+    if(displayedSeries().empty())return;
     const auto& s=displayedSeries().back();double div=divisor();
+    const auto snv=a.snvEnabled?standardNormalVariate(s.mean):std::vector<double>();
     for(int b=0;b<a.d.h.bands;b++){
-        wstring num=std::to_wstring(b+1),wl=a.d.h.wavelengths.empty()?L"—":number(a.d.h.wavelengths[b],7),mean=number(s.mean[b]/div,8),sd=number(s.sd[b]/div,7);
+        wstring num=std::to_wstring(b+1),wl=a.d.h.wavelengths.empty()?L"—":number(a.d.h.wavelengths[b],7),
+                mean=number(a.snvEnabled?snv[b]:s.mean[b]/div,8),sd=a.snvEnabled?L"—":number(s.sd[b]/div,7);
         LVITEMW it={};it.mask=LVIF_TEXT;it.iItem=b;it.pszText=(LPWSTR)num.c_str();ListView_InsertItem(a.table,&it);ListView_SetItemText(a.table,b,1,(LPWSTR)wl.c_str());ListView_SetItemText(a.table,b,2,(LPWSTR)mean.c_str());ListView_SetItemText(a.table,b,3,(LPWSTR)sd.c_str());
     }highlightBand();
 }
 static void resetSelections() {
     a.series.clear();
     a.refSeries.clear();
-    a.evictedSelections.clear();
     a.serial = a.roiSerial = 0;
+    a.plotX=PlotAxis{};
+    a.plotY=PlotAxis{};
 }
 static bool isRegion(const Spectrum& spectrum) {
     return spectrum.circle.active() || spectrum.width > 1 || spectrum.height > 1;
 }
 static void addSelection(Spectrum raw, Spectrum reflectance) {
+    if(a.series.size()>=MaxSelections)return;
     raw.label = isRegion(raw) ? L"ROI " + std::to_wstring(++a.roiSerial)
                               : L"P " + std::to_wstring(++a.serial);
     reflectance.label = raw.label;
-    if (a.series.size() == selectionLimit) {
-        if (a.evictedSelections.size() == selectionLimit) a.evictedSelections.pop_front();
-        a.evictedSelections.push_back({std::move(a.series.front()), std::move(a.refSeries.front())});
-        a.series.erase(a.series.begin());
-        a.refSeries.erase(a.refSeries.begin());
-    }
     a.series.push_back(std::move(raw));
     a.refSeries.push_back(std::move(reflectance));
     updateTable();
@@ -582,12 +669,7 @@ static void undoSelection() {
     else --a.serial;
     a.series.pop_back();
     a.refSeries.pop_back();
-    if (!a.evictedSelections.empty()) {
-        auto& restored = a.evictedSelections.back();
-        a.series.insert(a.series.begin(), std::move(restored.raw));
-        a.refSeries.insert(a.refSeries.begin(), std::move(restored.reflectance));
-        a.evictedSelections.pop_back();
-    }
+    if(a.series.empty()){a.plotX=PlotAxis{};a.plotY=PlotAxis{};}
     updateTable();
     updateSelectionButtons();
     InvalidateRect(a.imageWin, nullptr, FALSE);
@@ -651,7 +733,7 @@ static void finished(Result* raw) {
     if(a.closing){DestroyWindow(a.win);return;}
     if(!r->error.empty()){status(r->error);if(r->error!=L"操作已取消。")errorBox(L"文件未能读取。\r\n\r\n"+r->error+L"\r\n\r\n请确认 HDR 与数据文件配套、文件没有截断。原始数据未被修改。");pumpRender();return;}
     if(r->type==Scan){a.paths=std::move(r->paths);filterList();if(a.visible.empty()){status(L"没有找到 RAW / DAT / IMG / BIL / BIP / BSQ 数据。可直接打开 HDR 文件。");return;}SendMessageW(a.list,LB_SETCURSEL,0,0);openPath(a.visible[0]);return;}
-    if(r->type==Load){a.cache.clear();a.cacheBytes=0;a.pendingRender.reset();a.d=std::move(r->d);a.refD=std::move(r->refD);a.atlas=std::move(r->atlas);resetSelections();a.loaded=true;a.rotation=0;a.fit=true;a.panX=a.panY=0;bandsInfo(r->bands);metaInfo();updateTable();SetWindowTextW(a.win,(L"光谱轻览 HSI Lite 3.11.1  —  "+a.d.label).c_str());}
+    if(r->type==Load){a.cache.clear();a.cacheBytes=0;a.pendingRender.reset();a.d=std::move(r->d);a.refD=std::move(r->refD);a.atlas=std::move(r->atlas);resetSelections();a.loaded=true;a.rotation=0;a.fit=true;a.panX=a.panY=0;bandsInfo(r->bands);metaInfo();updateTable();SetWindowTextW(a.win,(L"光谱轻览 HSI Lite 3.12.0  —  "+a.d.label).c_str());}
     const int selectedBand = selection(a.band[0]);
     const bool superseded = a.pendingRender ||
         (a.bandDragging && (r->bands[0] != selectedBand || cachedAtlasForBand(selectedBand)));
@@ -711,7 +793,7 @@ static void exportPNG() {
     if(!savePNG(p))errorBox(L"无法保存 PNG，请检查目录和剩余磁盘空间。");else status(L"已导出当前波段组合的预览图（不含标记）："+p);
 }
 static void help() {MessageBoxW(a.win,
-    L"光谱轻览 HSI Lite  3.11.1\r\n\r\n"
+    L"光谱轻览 HSI Lite  3.12.0\r\n\r\n"
     L"1. 打开 HDR、RAW、DAT，或打开整个数据文件夹。也可直接拖入。\r\n"
     L"2. 默认单波段：拖动波段滑条即可实时更新；左右按钮或方向键逐波段切换。\r\n"
     L"   波段下拉框、RGB 波段及拉伸方式也会自动更新，不必再点击刷新。\r\n"
@@ -719,14 +801,16 @@ static void help() {MessageBoxW(a.win,
     L"   「固定选点」点击取值。「矩形 ROI」拖出范围，「圆形 ROI」从圆心拖到圆边。\r\n"
     L"   ROI 的每个波段使用区域内有效像素的算术平均值。\r\n"
     L"4. 点击「撤销选点」或按 Ctrl+Z 撤销最近的点或 ROI。\r\n"
-    L"   最多保留 6 条曲线；右侧表格显示最新一条。±SD 为区域总体标准差。\r\n"
+    L"   点和 ROI 合计最多 20 个；右侧表格显示最新一条。±SD 为区域总体标准差。\r\n"
     L"5. 滚轮缩放，右键/中键拖动，双击恢复适应窗口；旋转只影响显示。\r\n"
     L"6. 先用「样本信息」准备对应表，或导出时填写品牌、种类、目标值。\r\n"
     L"   品牌/种类可输入筛选；CSV 每行一个样本，波长之后为品牌、种类、目标值三列。\r\n"
     L"   点击「导出数据」可保存光谱 CSV、逐波段统计、曲线图、标注图和原图。\r\n"
-    L"   曲线图与 CSV 导出均值，右下角注明颜色、样本、品牌与目标值。\r\n\r\n"
+    L"   曲线图与 CSV 导出均值，图例按颜色标注品牌、种类与目标值。\r\n\r\n"
     L"下方是所选点/区域的完整光谱，切换显示波段不会改变它。\r\n"
     L"竖虚线和曲线圆点指示当前图像的波段，右侧表格同步定位。\r\n"
+    L"在曲线内滚轮缩放，左键拖动平移；双击或点「恢复全图」复位。\r\n"
+    L"点「预处理 · SNV」切换；启用时额外导出 SNV 光谱 CSV 与曲线图。\r\n"
     L"统计选项：均值、均值±SD、仅SD；单像素的区域 SD 为 0。\r\n"
     L"快速拖动时可能先显示较小预览，松开后恢复正常分辨率。\r\n\r\n"
     L"波段从 1 开始，图像 x（列）/y（行）从 0 开始，ROI 包含两端像素。\r\n"
@@ -759,7 +843,11 @@ static void layout() {
     for(HWND item:{a.slider,a.bandLabel,GetDlgItem(a.win,HSI_PREV),GetDlgItem(a.win,HSI_NEXT)})ShowWindow(item,gray?SW_SHOW:SW_HIDE);
     move(a.bandLabel,main,178,140,25);move(GetDlgItem(a.win,HSI_PREV),main+142,175,34,29);move(a.slider,main+180,174,mw-222,32);move(GetDlgItem(a.win,HSI_NEXT),main+mw-36,175,36,29);
     int imageY=gray?216:177;move(a.imageWin,main,imageY,mw,std::max(90,plotY-imageY-10));
-    int tw=std::min(330,std::max(262,mw/3));move(a.plotWin,main,plotY,mw-tw-10,bottom);move(a.table,main+mw-tw,plotY,tw,bottom);
+    int tw=std::min(330,std::max(262,mw/3));
+    move(GetDlgItem(a.win,PLOT_SNV),main,plotY,124,26);
+    move(GetDlgItem(a.win,PLOT_RESET),main+132,plotY,86,26);
+    move(a.plotWin,main,plotY+30,mw-tw-10,bottom-30);
+    move(a.table,main+mw-tw,plotY+30,tw,bottom-30);
     move(a.status,14,h-28,w-222,24);move(a.progress,w-200,h-24,184,16);
     ListView_SetColumnWidth(a.table,0,44);ListView_SetColumnWidth(a.table,1,78);ListView_SetColumnWidth(a.table,2,(tw-144)/2);ListView_SetColumnWidth(a.table,3,(tw-144)/2);
     InvalidateRect(a.win,0,TRUE);
@@ -784,6 +872,7 @@ static void createControls() {
     button(L"〈",HSI_PREV);button(L"〉",HSI_NEXT);
     a.scale=combo(SCALE,{L"值：反射率",L"值：RAW/原始值"});
     a.sd=combo(SHOWSD,{L"均值",L"均值±SD",L"仅 SD"});
+    button(L"预处理 · SNV",PLOT_SNV);button(L"恢复全图",PLOT_RESET);
     a.imageWin=CreateWindowExW(0,L"HSILite.Image",L"图像预览",WS_CHILD|WS_VISIBLE,0,0,0,0,a.win,0,GetModuleHandleW(0),0);
     a.plotWin=CreateWindowExW(WS_EX_STATICEDGE,L"HSILite.Plot",L"光谱曲线",WS_CHILD|WS_VISIBLE,0,0,0,0,a.win,0,GetModuleHandleW(0),0);
     a.table=control(WC_LISTVIEWW,L"最新曲线的波段值",0,LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS|WS_TABSTOP,WS_EX_CLIENTEDGE);ListView_SetExtendedListViewStyle(a.table,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_GRIDLINES);
@@ -799,6 +888,18 @@ static void command(int id,int code) {
     switch(id){
     case OPEN:openDialog();break;case FOLDER:folderDialog();break;case HELP:help();break;case SAMPLEINFO:editSampleInfo(false);break;case EXPORT_DATA:exportData();break;case EXPORTPNG:exportPNG();break;
     case UNDO_SELECTION:undoSelection();break;
+    case PLOT_SNV:
+        if(!displayedSeries().empty()){
+            a.snvEnabled=!a.snvEnabled;
+            a.plotY=PlotAxis{};
+            SetWindowTextW(GetDlgItem(a.win,PLOT_SNV),a.snvEnabled?L"SNV 已开启":L"预处理 · SNV");
+            EnableWindow(a.sd,!a.snvEnabled);
+            updateTable();
+            InvalidateRect(a.plotWin,0,FALSE);
+            status(a.snvEnabled?L"已启用 SNV · 导出时附加 SNV 曲线图和数据表":L"已恢复未预处理的光谱");
+        }
+        break;
+    case PLOT_RESET:resetPlotView();break;
     case CLEAR:resetSelections();updateTable();updateSelectionButtons();InvalidateRect(a.plotWin,0,FALSE);InvalidateRect(a.imageWin,0,FALSE);break;
     case FILES:if(code==LBN_SELCHANGE){int i=(int)SendMessageW(a.list,LB_GETCURSEL,0,0);if(i>=0&&i<(int)a.visible.size())openPath(a.visible[i]);}break;
     case FILTER:if(code==CBN_SELCHANGE)filterList();break;
@@ -928,11 +1029,29 @@ static int interactionRegression(const wstring& source, const wstring& out) {
         require(a.series.back().label == L"ROI 1", "create ROI");
         command(UNDO_SELECTION, BN_CLICKED);
         require(a.series.size() == 2 && a.roiSerial == 0 && a.refSeries.back().label == L"P 2", "undo ROI");
-        for (int i = 0; i < 5; ++i) selectPixels(1, i + 2, 2, i + 2, 2);
-        require(a.series.size() == selectionLimit && a.series.front().label == L"P 2", "display limit");
-        command(UNDO_SELECTION, BN_CLICKED);
-        require(a.series.size() == selectionLimit && a.series.front().label == L"P 1" &&
-                a.refSeries.front().label == L"P 1" && a.series.back().label == L"P 6", "undo restores displaced point");
+        for (int i=2;i<int(MaxSelections);++i) selectPixels(PointTool,i+2,2,i+2,2);
+        selectPixels(RectangleTool,23,2,25,4);
+        require(a.series.size()==MaxSelections && a.refSeries.size()==MaxSelections &&
+                a.series.front().label==L"P 1" && a.series.back().label==L"P 20","selection capacity retains all existing points");
+        require(std::set<COLORREF>(COLORS,COLORS+MaxSelections).size()==MaxSelections,"distinct selection colors");
+
+        InfoDialog info=makeInfoDialog(true);
+        for(auto& row:info.rows){row.brand=L"金龙鱼";row.kind=L"低筋";row.target=L"0.5";}
+        HWND infoWindow=createInfoWindow(info);
+        require(infoWindow && infoPageCount(info)==4,"20-sample editor");
+        SetWindowTextW(info.edits.front().target,L"12");
+        for(size_t i=1;i<infoPageCount(info);++i) SendMessageW(infoWindow,WM_COMMAND,INFO_NEXT,0);
+        require(info.edits.size()==2 && info.rows[0].target==L"12" && info.rows.back().id==L"P20","edits survive page navigation");
+        SetWindowTextW(info.edits.back().target,L"20");
+        collectInfo(info);
+        DestroyWindow(infoWindow);
+        const auto capacity=out+L"\\容量测试";
+        CreateDirectoryW(capacity.c_str(),nullptr);
+        const auto sampleTable=capacity+L"\\样本对应表.csv";
+        saveSampleInfo(sampleTable,info.rows);
+        auto restored=loadSampleInfo(sampleTable);
+        require(restored.size()==MaxSelections && restored.back().target==L"20","20-sample table round trip");
+        saveDataFolder(capacity,restored);
         while (!a.series.empty()) command(UNDO_SELECTION, BN_CLICKED);
         require(a.refSeries.empty() && a.serial == 0 && !IsWindowEnabled(undo) &&
                 !IsWindowEnabled(exportButton) && ListView_GetItemCount(a.table) == 0, "empty selection state");
@@ -968,7 +1087,36 @@ static int interactionRegression(const wstring& source, const wstring& out) {
         require(curveLegendLine(samples[0])==L"金龙鱼 低筋 10","compact curve legend");
         const auto folder=saveDataFolder(out,samples);
         require(saveDataFolder(out,samples)!=folder,"preserve earlier export on retry");
-        writeText(out + L"\\interaction-report.txt", "PASS: folder history, compact legend, wheel zoom, undo, RAW/reflectance alignment, rotation, circular ROI and five-file export.\n");
+        RECT plotClient={};
+        GetClientRect(a.plotWin,&plotClient);
+        const auto graph=plotArea(plotClient);
+        const POINT plotCenter={(graph.left+graph.right)/2,(graph.top+graph.bottom)/2};
+        POINT plotScreen=plotCenter;
+        ClientToScreen(a.plotWin,&plotScreen);
+        SendMessageW(a.plotWin,WM_MOUSEWHEEL,MAKEWPARAM(0,2*WHEEL_DELTA),MAKELPARAM(plotScreen.x,plotScreen.y));
+        require(a.plotX.span<1 && a.plotY.span<1,"zoom both plot axes");
+        const double priorX=a.plotX.first;
+        SendMessageW(a.plotWin,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(plotCenter.x,plotCenter.y));
+        SendMessageW(a.plotWin,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(plotCenter.x+8,plotCenter.y));
+        SendMessageW(a.plotWin,WM_LBUTTONUP,0,MAKELPARAM(plotCenter.x+8,plotCenter.y));
+        require(a.plotX.first<priorX,"pan zoomed spectrum");
+        command(PLOT_RESET,BN_CLICKED);
+        require(a.plotX.span==1 && a.plotY.span==1,"restore plot axes");
+        const double missing=std::numeric_limits<double>::quiet_NaN();
+        const auto normalized=standardNormalVariate({2.,4.,6.,missing});
+        require(std::abs(normalized[0]+1)<1e-12 && std::abs(normalized[1])<1e-12 &&
+                std::abs(normalized[2]-1)<1e-12 && std::isnan(normalized[3]),"SNV sample standard deviation and gaps");
+        const auto constant=standardNormalVariate({2.,2.,missing});
+        const auto single=standardNormalVariate({2.,missing});
+        require(std::isnan(constant[0]) && std::isnan(single[0]),"SNV undefined for constant and single-band spectra");
+        command(PLOT_SNV,BN_CLICKED);
+        require(a.snvEnabled && !IsWindowEnabled(a.sd) && ListView_GetItemCount(a.table)==a.d.h.bands,"SNV display and table");
+        const auto preprocessed=out+L"\\预处理";
+        CreateDirectoryW(preprocessed.c_str(),nullptr);
+        saveDataFolder(preprocessed,samples);
+        command(PLOT_SNV,BN_CLICKED);
+        require(!a.snvEnabled && IsWindowEnabled(a.sd) && a.series.size()==3,"restore original view");
+        writeText(out + L"\\interaction-report.txt", "PASS: points and circular ROI, undo, 20 colors, sample pagination, plot zoom/pan, SNV and export.\n");
         return 0;
     } catch (const std::exception& e) {
         writeText(out + L"\\interaction-report.txt", e.what());
@@ -1045,8 +1193,8 @@ static int uiRegression(const wstring& root,const wstring& out) {
         check(a.cacheBytes<=24*1024*1024&&a.cache.size()<=6,"preview_cache_memory_limit");
         SendMessageW(a.mode,CB_SETCURSEL,0,0);command(MODE,CBN_SELCHANGE);waitForJob();
         check(IsWindowEnabled(a.band[1])&&IsWindowEnabled(a.band[2]),"rgb_controls_restored");
-        for(int i=0;i<6;i++){Job* j=new Job;j->type=Sample;j->d=a.d;j->x=x+i;j->y=y;start(j,L"test");waitForJob();}
-        check(a.series.size()==6,"six_curve_limit");
+        while(a.series.size()<MaxSelections){Job* j=new Job;j->type=Sample;j->d=a.d;j->x=x+int(a.series.size());j->y=y;start(j,L"test");waitForJob();}
+        check(a.series.size()==MaxSelections,"twenty_curve_limit");
         command(CLEAR,BN_CLICKED);check(a.series.empty()&&ListView_GetItemCount(a.table)==0,"clear_curves");
         auto missing=std::find_if(a.paths.begin(),a.paths.end(),[](const wstring& p){return basename(p)==L"test_plastic_emptyname_0043.raw";});check(missing!=a.paths.end(),"missing_hdr_sample_found");
         openPath(*missing);waitForJob();check(a.d.h.inferred&&a.d.h.lines==1801&&!scaled(),"inferred_header_1801_lines");
@@ -1084,7 +1232,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
     CoInitializeEx(0,COINIT_APARTMENTTHREADED);Gdiplus::GdiplusStartupInput input;ULONG_PTR token;Gdiplus::GdiplusStartup(&token,&input,0);
     INITCOMMONCONTROLSEX common={sizeof common,ICC_WIN95_CLASSES|ICC_PROGRESS_CLASS};InitCommonControlsEx(&common);
     WNDCLASSEXW c={};c.cbSize=sizeof c;c.hInstance=instance;c.hCursor=LoadCursor(0,IDC_ARROW);c.hIcon=LoadIcon(0,IDI_APPLICATION);c.hIconSm=c.hIcon;c.hbrBackground=CreateSolidBrush(BG);c.lpszClassName=L"HSILite.Main";c.lpfnWndProc=mainProc;RegisterClassExW(&c);
-    c.lpszClassName=L"HSILite.Image";c.lpfnWndProc=imageProc;c.hbrBackground=0;c.style=CS_DBLCLKS;RegisterClassExW(&c);c.lpszClassName=L"HSILite.Plot";c.lpfnWndProc=plotProc;c.style=0;RegisterClassExW(&c);
+    c.lpszClassName=L"HSILite.Image";c.lpfnWndProc=imageProc;c.hbrBackground=0;c.style=CS_DBLCLKS;RegisterClassExW(&c);c.lpszClassName=L"HSILite.Plot";c.lpfnWndProc=plotProc;RegisterClassExW(&c);
     int w=std::min(1380,GetSystemMetrics(SM_CXSCREEN)-60),h=std::min(920,GetSystemMetrics(SM_CYSCREEN)-70);
     HWND win=CreateWindowExW(WS_EX_ACCEPTFILES,L"HSILite.Main",L"光谱轻览 HSI Lite",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,w,h,0,0,instance,0);
     if(regression||sliderProfile||interaction){
@@ -1103,8 +1251,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
     HACCEL shortcuts = CreateAcceleratorTableW(&undo, 1);
     MSG msg;
     while(GetMessageW(&msg,0,0,0)>0){
-        if (msg.message == WM_MOUSEWHEEL &&
-            routeImageWheel(msg, WindowFromPoint(POINT{GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)}))) continue;
+        if (msg.message == WM_MOUSEWHEEL) {
+            HWND hovered=WindowFromPoint(POINT{GET_X_LPARAM(msg.lParam),GET_Y_LPARAM(msg.lParam)});
+            if(routeImageWheel(msg,hovered))continue;
+            if(hovered==a.plotWin&&(msg.hwnd==win||IsChild(win,msg.hwnd))){
+                SendMessageW(a.plotWin,msg.message,msg.wParam,msg.lParam);
+                continue;
+            }
+        }
         if (shortcuts && TranslateAcceleratorW(win, shortcuts, &msg)) continue;
         if(!IsDialogMessageW(win,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
     }

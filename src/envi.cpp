@@ -423,10 +423,33 @@ void Cube::fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::ato
         for (int b = 0; b < h.bands; ++b) storeBand(b, values.data() + size_t(b)*pixels);
     }
 }
-void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<Spectrum>& series,bool reflectance,const std::vector<SampleInfo>& samples) {
+std::vector<double> standardNormalVariate(const std::vector<double>& spectrum) {
+    double scale=0;
+    for(double v:spectrum)if(std::isfinite(v))scale=std::max(scale,std::abs(v));
+    std::vector<double> result(spectrum.size(),NaN);
+    if(!scale)return result;
+    size_t n=0;
+    double mean=0,m2=0;
+    for(double v:spectrum){
+        if(!std::isfinite(v))continue;
+        v/=scale;
+        const double delta=v-mean;
+        mean+=delta/++n;
+        m2+=delta*(v-mean);
+    }
+    if(n<2||m2<=0)return result;
+    const double sd=std::sqrt(m2/(n-1));
+    if(!sd)return result;
+    for(size_t i=0;i<spectrum.size();++i)
+        if(std::isfinite(spectrum[i]))result[i]=(spectrum[i]/scale-mean)/sd;
+    return result;
+}
+
+void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<Spectrum>& series,bool reflectance,
+                   const std::vector<SampleInfo>& samples,bool snv) {
     if(reflectance&&!(d.h.scale>0))throw std::runtime_error("Reflectance scale factor is unavailable");
     if(!samples.empty()&&samples.size()!=series.size())throw std::runtime_error("Sample metadata count does not match spectra");
-    std::ostringstream out;out.imbue(std::locale::classic());out<<"\xef\xbb\xbf"<<quote(utf8(L"行：样本（坐标/范围）；列：波长"))<<std::setprecision(15);
+    std::ostringstream out;out.imbue(std::locale::classic());out<<"\xef\xbb\xbf"<<quote(utf8(snv?L"SNV；行：样本（坐标/范围）；列：波长":L"行：样本（坐标/范围）；列：波长"))<<std::setprecision(15);
     for(int b=0;b<d.h.bands;b++){out<<',';if(d.h.wavelengths.empty())out<<"Band_"<<b+1;else out<<d.h.wavelengths[b];}
     if(!samples.empty())out<<','<<quote(utf8(L"品牌"))<<','<<quote(utf8(L"种类"))<<','<<quote(utf8(L"目标值"));
     out<<"\r\n";
@@ -437,7 +460,9 @@ void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<S
         else if(s.width==1&&s.height==1)label+=" (x="+std::to_string(s.x)+",y="+std::to_string(s.y)+")";
         else label+=" (x1="+std::to_string(s.x)+",y1="+std::to_string(s.y)+",x2="+std::to_string(s.x+s.width-1)+",y2="+std::to_string(s.y+s.height-1)+")";
         out<<quote(label);
-        for(int b=0;b<d.h.bands;b++){out<<',';if(std::isfinite(s.mean[b]))out<<s.mean[b]/divisor;}
+        const auto transformed=snv?standardNormalVariate(s.mean):std::vector<double>();
+        const auto& values=snv?transformed:s.mean;
+        for(int b=0;b<d.h.bands;b++){out<<',';if(std::isfinite(values[b]))out<<values[b]/(snv?1.:divisor);}
         if(!samples.empty()){const auto& info=samples[i];out<<','<<quote(utf8(info.brand))<<','<<quote(utf8(info.kind))<<','<<utf8(info.target);}out<<"\r\n";
     }
     writeText(path,out.str());

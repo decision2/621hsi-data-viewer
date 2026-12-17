@@ -1,10 +1,10 @@
-"""Check interaction, circular sampling, and the five-file export on paired ENVI cubes."""
+"""Check interaction, circular sampling, and normal and SNV exports on paired ENVI cubes."""
 
 import argparse
 import csv
 import math
 from pathlib import Path
-from statistics import fmean, pstdev
+from statistics import fmean, pstdev, stdev
 import struct
 import subprocess
 from tempfile import mkdtemp
@@ -85,6 +85,28 @@ def verify_outputs(out):
     assert dimensions("选点标注图.png") == dimensions("原图.png") == (WIDTH, HEIGHT)
     assert dimensions("光谱曲线.png")[0] > WIDTH
     assert (first / "选点标注图.png").read_bytes() != (first / "原图.png").read_bytes()
+
+    capacity = out / "容量测试" / first.name
+    with (capacity / "光谱数据.csv").open(encoding="utf-8-sig", newline="") as file:
+        all_points = list(csv.reader(file))
+    assert len(all_points) == 21
+    assert [row[0].split()[0] for row in all_points[1:]] == [f"P{i}" for i in range(1, 21)]
+    assert all_points[1][-1] == "12" and all_points[-1][-1] == "20"
+
+    processed = out / "预处理" / first.name
+    assert {item.name for item in processed.iterdir()} == expected | {"光谱数据_SNV.csv", "光谱曲线_SNV.png"}
+    assert all((first / name).read_bytes() == (processed / name).read_bytes() for name in expected)
+    with (processed / "光谱数据_SNV.csv").open(encoding="utf-8-sig", newline="") as file:
+        snv_matrix = list(csv.reader(file))
+    assert "SNV" in snv_matrix[0][0] and snv_matrix[0][1:] == matrix[0][1:]
+    assert len(snv_matrix) == len(matrix)
+    for original, snv in zip(matrix[1:], snv_matrix[1:]):
+        values = [float(value) for value in original[1:1 + BANDS]]
+        assert original[0] == snv[0] and original[-3:] == snv[-3:]
+        mean, deviation = fmean(values), stdev(values)
+        for band, reading in enumerate(values):
+            assert math.isclose(float(snv[band + 1]), (reading - mean) / deviation, abs_tol=1e-12)
+    assert (processed / "光谱曲线_SNV.png").read_bytes() != (first / "光谱曲线.png").read_bytes()
 
 
 def main():

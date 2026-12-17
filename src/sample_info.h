@@ -22,7 +22,7 @@ inline bool validSampleId(const std::wstring& s) {
 }
 inline std::wstring csvInfoQuote(const std::wstring& s) {std::wstring r=L"\"";for(wchar_t c:s){if(c=='"')r+='"';r+=c;}return r+L'"';}
 inline void validateSampleInfo(const std::vector<SampleInfo>& rows) {
-    if(rows.empty()||rows.size()>6)throw std::runtime_error(u8"对应表需有 1–6 行，与最多 6 条保留光谱对应。");
+    if(rows.empty()||rows.size()>MaxSelections)throw std::runtime_error(u8"对应表需有 1–20 行。");
     std::set<std::wstring> seen;
     for(const auto& r:rows){
         if(!validSampleId(r.id))throw std::runtime_error(u8"样本编号请使用 P1、P2、ROI1 等格式。");

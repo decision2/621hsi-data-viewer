@@ -51,6 +51,7 @@ struct Spectrum {
     std::vector<uint64_t> count;
 };
 struct SampleInfo { std::wstring id,brand,kind,target; };
+constexpr size_t MaxSelections=20;
 struct Image {
     int width=0, height=0;
     std::vector<uint32_t> pixels;
@@ -94,7 +95,9 @@ public:
     void fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::atomic<int>* priorityBand,
                           int firstBand, const std::function<void(int)>& onBandReady);
 };
-void exportSpectra(const std::wstring& path, const Dataset& d, const std::vector<Spectrum>& series, bool reflectance, const std::vector<SampleInfo>& samples={});
+std::vector<double> standardNormalVariate(const std::vector<double>& spectrum);
+void exportSpectra(const std::wstring& path, const Dataset& d, const std::vector<Spectrum>& series, bool reflectance,
+                   const std::vector<SampleInfo>& samples={}, bool snv=false);
 void exportBandStatistics(const std::wstring& path, const Dataset& d, const std::vector<Spectrum>& series,
                           bool reflectance, const std::vector<SampleInfo>& samples);
 void exportInspect(const std::wstring& folder, const Dataset& d, const Spectrum& p, const Spectrum& roi, const Image& image);
