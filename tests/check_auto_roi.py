@@ -20,8 +20,8 @@ from pathlib import Path
 from statistics import mean, median
 
 
-# Index + 1 is the expected ID, top to bottom within each column, left to right.
-REFERENCE = {
+# Fixed visual reference in physical column order, top to bottom.
+COLUMN_REFERENCE = {
     "0352": [
         (285, 78), (285, 130), (285, 183), (285, 235),
         (342, 78), (342, 130), (342, 183), (341, 235),
@@ -42,6 +42,9 @@ REFERENCE = {
         (394, 75), (395, 127), (396, 180), (396, 232),
     ],
 }
+# V4.1.1 follows the sample loading order, reversing only the center column.
+REFERENCE = {scene: points[:4] + points[4:8][::-1] + points[8:]
+             for scene, points in COLUMN_REFERENCE.items()}
 PNG_SHA256 = {
     "0352": "b00ac787c564b6ea6a7194fcea397141630972d88726adb798bdd266da5e57c0",
     "0353": "76e93604de6881d50dc40054c016945935b88750c447fb217e35c3a343a076e3",
@@ -201,7 +204,7 @@ def main():
     keys = sorted(next(iter(groups.values())))
     report = {
         "source_sha256": hashlib.sha256(args.csv.read_bytes()).hexdigest(),
-        "reference": "Visual centers on four color previews, x/y zero-based, ID = 1 + 4*column + row.",
+        "reference": "Visual centers on four color previews, x/y zero-based, ID increases down the left, up the middle, down the right.",
         "match_rule": "Nearest unique spatial match within 5 px. ID checked separately. Errors on matches only.",
         "match_px": MATCH_PX,
         "time_rule": "One recorded ms per scene/band/method. Percentiles use nearest rank.",

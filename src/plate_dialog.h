@@ -34,7 +34,7 @@ static void commitPlate(Result& r){
     }
     updateTable();
     status(L"已提取 "+std::to_wstring(a.plateCount)+L" 个圆孔的光谱  ·  半径 "+std::to_wstring(radius)+
-           L" 像素  ·  按原图从左到右逐列向下编号  ·  Ctrl+Z 撤回本批");
+           L" 像素  ·  左列向下、中列向上、右列向下  ·  Ctrl+Z 撤回本批");
 }
 static void startPlate(const PlateRequest& plate){
     if(!exportReady()||plate.ids.empty())return;
@@ -163,9 +163,9 @@ static LRESULT CALLBACK plateProc(HWND win,UINT msg,WPARAM wp,LPARAM lp){
             return child;
         };
         make(L"STATIC",PL_SUMMARY,L"",438,16,318,25,SS_LEFT);
-        make(L"STATIC",0,L"按原图方向，左列向下排完后再向右。",438,47,310,23,SS_LEFT);
+        make(L"STATIC",0,L"按原图，左列向下，中列向上，右列向下。",438,47,310,23,SS_LEFT);
         for(int i=1;i<=12;++i){
-            const int x=439+99*((i-1)/4),y=79+30*((i-1)%4);
+            const int x=439+99*((i-1)/4),y=79+30*plateHoleRow(i);
             HWND chk=make(L"BUTTON",PL_CHECK+i,L"ROI"+std::to_wstring(i),x,y,90,26,BS_AUTOCHECKBOX|WS_TABSTOP);
             bool found=std::any_of(d->holes.begin(),d->holes.end(),[&](const PlateHole& p){return p.id==i;});
             SendMessageW(chk,BM_SETCHECK,found?BST_CHECKED:BST_UNCHECKED,0);
@@ -196,12 +196,18 @@ static LRESULT CALLBACK plateProc(HWND win,UINT msg,WPARAM wp,LPARAM lp){
         if(id==PL_COLUMNS&&HIWORD(wp)==CBN_SELCHANGE&&d->twoAdjacent){
             const int index=selection(GetDlgItem(win,PL_COLUMNS));
             if(index<0||index>1)return 0;
-            const int delta=4*(index-(d->holes.front().id-1)/4);
+            const int columnShift=index-(d->holes.front().id-1)/4;
             bool selected[13]={},available[13]={};
             for(auto& h:d->holes){
                 const bool on=plateSelected(*d,h.id);
-                h.id+=delta;selected[h.id]=on;available[h.id]=true;
+                int column=(h.id-1)/4+columnShift;
+                h.id=plateHoleId(column,plateHoleRow(h.id));
+                selected[h.id]=on;
+                available[h.id]=true;
             }
+            std::sort(d->holes.begin(),d->holes.end(),[](const PlateHole& left,const PlateHole& right){
+                return left.id<right.id;
+            });
             for(int k=1;k<=12;++k){
                 SendDlgItemMessageW(win,PL_CHECK+k,BM_SETCHECK,selected[k]?BST_CHECKED:BST_UNCHECKED,0);
                 EnableWindow(GetDlgItem(win,PL_CHECK+k),available[k]);

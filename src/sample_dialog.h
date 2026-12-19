@@ -175,7 +175,7 @@ static void paintInfoPreview(HDC dc){
     if(saved)RestoreDC(dc,saved);
 }
 static const wchar_t* infoTitle(bool exporting){
-    return exporting?L"V4.1.0 · 样本信息与导出确认":L"V4.1.0 · 样本对应表";
+    return exporting?L"V4.1.1 · 样本信息与导出确认":L"V4.1.1 · 样本对应表";
 }
 static void bindInfoSession(InfoDialog& d){
     const HWND win=d.win;

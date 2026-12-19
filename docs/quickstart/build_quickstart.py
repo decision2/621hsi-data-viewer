@@ -11,7 +11,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 HERE = Path(__file__).resolve().parent
-ASSETS = HERE / "assets" / "V4.1"
+ASSETS = HERE / "assets" / "V4.1.1"
 GUIDE = HERE / "光谱轻览_简明使用说明"
 W, H = A4
 L, R = 36, W - 36
@@ -22,7 +22,7 @@ accent, white = "#D74426", "#FFFFFF"
 for name, font in (("regular", "msyh.ttc"), ("bold", "msyhbd.ttc")):
     pdfmetrics.registerFont(TTFont(name, str(Path(os.environ["WINDIR"]) / "Fonts" / font), subfontIndex=0))
 pdf = Canvas(str(GUIDE.with_suffix(".pdf")), pagesize=A4, pageCompression=1)
-pdf.setTitle("光谱轻览使用说明 | HSI Lite 4.1 | 0352 样品板示例")
+pdf.setTitle("光谱轻览使用说明 | HSI Lite 4.1.1 | 0352 样品板示例")
 pdf.setAuthor("HSI Lite")
 md = ["# 光谱轻览使用说明 · HSI Lite 4.0", ""]
 nav = ["看图", "取谱", "样本", "导出"]
@@ -92,7 +92,7 @@ def view(file, x, y, width, crop=None, marks=(), border=True):
 
 
 def md_img(alt, asset):
-    md.extend([f"![{alt}](assets/V4.1/{asset})", ""])
+    md.extend([f"![{alt}](assets/V4.1.1/{asset})", ""])
 
 
 def page(no, heading):
@@ -103,7 +103,7 @@ def page(no, heading):
     pdf.addOutlineEntry(heading, "page"+str(no))
     md.extend(["## "+heading, ""])
     label(L, 37, "光谱轻览", 12, teal, True)
-    label(L+62, 36.5, "HSI LITE   /   V4.1", 9, muted, True)
+    label(L+62, 36.5, "HSI LITE   /   V4.1.1", 9, muted, True)
     for i, tab in enumerate(nav):
         x=R-3*49-17+49*i
         label(x, 37, tab, 9.8, teal if i==no-1 else muted, i==no-1, "center")
@@ -189,7 +189,7 @@ copy(366, "选区避开孔壁和背景。点和 ROI 合计最多 20 个。", x, 
 note(387, "误选了", "点「撤销选点」或按 Ctrl+Z 撤回最后一次操作。「清空曲线」会移除全部选区。")
 section(461, "点曲线，定位样本")
 copy(483, "在「样本信息」中导表并应用。点曲线，或点图例编号，图中对应选区会亮起黄框。",size=10.6)
-view("focus.png", L, 499, span, (6,643,1238,943))
+view("focus.png", L, 499, span, (6,613,1238,913))
 md_img("以 PL01 演示选中 ROI3 后的样本信息、加粗曲线与逐波段数值", "focus.png")
 copy(648, "以 PL01 为例，点 ROI3 后左侧「选中样本」显示管号 N-0185、袋号 01L 等，文件信息保持不变。",size=10.6)
 copy(673, "右表跟随选中的曲线。点图内空白取消高亮，右表回到最后一个选区。导出仍包含全部选区。",size=10.6)
@@ -202,10 +202,10 @@ page(3, "自动圈孔与样本对应")
 view("open.png", L, 108, 182, (110,48,361,94), [((230,54,356,88),None,None)])
 copy(130, "选孔壁清晰的波段，点「自动圆孔 ROI」。本例用 B190。", L+195, span-195, 10.6)
 view("plate.png", L, 159, 365)
-md_img("0352 自动识别 12 个圆孔，半径 15 像素", "plate.png")
+md_img("0352 自动识别 12 个圆孔，中列顶部为 8、底部为 5，半径 15 像素", "plate.png")
 x=L+382
 for y,title,lines in [
-        (177,"核对编号",["按原图从左到右逐列向下。","左列 1–4，中列 5–8，","右列 9–12。"]),
+        (177,"核对编号",["左列从上到下 1–4。","中列从下到上 5–8。","右列从上到下 9–12。"]),
         (257,"调整半径",["输入像素数或拖动滑条，","让圆框避开孔壁和阴影。","示例用 15 像素。"]),
         (337,"应用并取谱",["取消勾选可跳过个别孔，","其余孔号保持不变。","确认后查看每孔平均光谱。"])]:
     label(x,y,title,12.2,teal,True)

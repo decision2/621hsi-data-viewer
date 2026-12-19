@@ -8,6 +8,16 @@
 // Radius estimates the usable inscribed circle, independent of user ROI size.
 struct PlateHole {int id=0,x=0,y=0;double radius=0;};
 
+// Physical rows are zero-based from the top of the unrotated image.
+// The middle column is traversed from bottom to top in both directions of the mapping.
+inline int plateHoleId(int column,int row){
+    return 4*column+1+(column==1?3-row:row);
+}
+inline int plateHoleRow(int id){
+    int offset=(id-1)%4;
+    return (id-1)/4==1?3-offset:offset;
+}
+
 namespace plate_detail {
 struct Spot {double x,y,r;};
 inline int intensity(uint32_t p){
@@ -262,7 +272,7 @@ inline std::vector<PlateHole> locate(const hsi::Image& im,const Small& sm,std::v
         if(slot<0||slot>=12||used[slot])return {};
         used[slot]=true;
         PlateHole hole;
-        hole.id=slot+1;hole.x=int(s.x+.5);hole.y=int(s.y+.5);hole.radius=s.r;
+        hole.id=plateHoleId(firstColumn+c.col,c.row);hole.x=int(s.x+.5);hole.y=int(s.y+.5);hole.radius=s.r;
         holes.push_back(hole);
     }
     if(holes.size()<6)return {};

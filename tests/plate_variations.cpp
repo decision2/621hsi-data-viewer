@@ -28,7 +28,7 @@ int main(){
                 const int x=cx+int(std::lround(u*cos(angle)-v*sin(angle)));
                 const int y=cy+int(std::lround(v*cos(angle)+u*sin(angle)));
                 const int level=155+int(rng()%66);
-                if(group!=3)ref[i]={x,y};
+                if(group!=3)ref[i>=5 && i<=8 ? 13-i : i]={x,y};
                 for(int j=-r;j<=r;j++)for(int k=-r;k<=r;k++)if(k*k+j*j<=r*r)
                     img.pixels[(y+j)*w+x+k]=gray(level+18*j/r+int(rng()%23)-11);
             }

@@ -3,7 +3,7 @@ from pathlib import Path
 import csv, subprocess, json, shutil, os, sys, hashlib, time
 import numpy as np
 from PIL import Image
-from check_auto_roi import REFERENCE
+from check_auto_roi import COLUMN_REFERENCE as REFERENCE
 
 root,maps,work,old,new=map(lambda p:Path(p).resolve(),sys.argv[1:])
 work.mkdir(parents=True,exist_ok=False)

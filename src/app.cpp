@@ -1026,7 +1026,7 @@ static void finished(Result* raw) {
         SetWindowTextW(GetDlgItem(a.win,SNV_RANGE),L"SNV 全波段");
         SetWindowTextW(GetDlgItem(a.win,PLOT_SNV),L"预处理 · SNV");
     }
-    if(r->type==Load){a.cache.clear();a.cacheBytes=0;a.pendingRender.reset();a.d=std::move(r->d);a.refD=std::move(r->refD);a.atlas=PreviewAtlas{};resetSelections();a.loaded=true;a.rotation=0;a.fit=true;a.panX=a.panY=0;bandsInfo(r->bands);metaInfo();updateTable();SetWindowTextW(a.win,(L"光谱轻览 HSI Lite 4.1.0  —  "+a.d.label).c_str());}
+    if(r->type==Load){a.cache.clear();a.cacheBytes=0;a.pendingRender.reset();a.d=std::move(r->d);a.refD=std::move(r->refD);a.atlas=PreviewAtlas{};resetSelections();a.loaded=true;a.rotation=0;a.fit=true;a.panX=a.panY=0;bandsInfo(r->bands);metaInfo();updateTable();SetWindowTextW(a.win,(L"光谱轻览 HSI Lite 4.1.1  —  "+a.d.label).c_str());}
     const int selectedBand = selection(a.band[0]);
     const bool superseded = a.pendingRender ||
         (a.bandDragging && (r->bands[0] != selectedBand || cachedAtlasForBand(selectedBand)));
@@ -1094,14 +1094,14 @@ static void exportPNG() {
     }catch(const std::exception& error){errorBox(wide(error.what()));}
 }
 static void help() {MessageBoxW(a.win,
-    L"光谱轻览 HSI Lite  4.1.0\r\n\r\n"
+    L"光谱轻览 HSI Lite  4.1.1\r\n\r\n"
     L"1. 打开 HDR、RAW、DAT，或打开整个数据文件夹。也可直接拖入。\r\n"
     L"2. 默认单波段：拖动波段滑条即可实时更新；左右按钮或方向键逐波段切换。\r\n"
     L"   波段下拉框、RGB 波段及拉伸方式也会自动更新，不必再点击刷新。\r\n"
     L"3. 默认左键拖动平移，鼠标下方显示当前波段的原始值或反射率。\r\n"
     L"   「固定选点」点击取值。矩形和圆形 ROI 都从外接框一角拖到对角。\r\n"
     L"   ROI 的每个波段使用区域内有效像素的算术平均值。\r\n"
-    L"   3 列 4 行样品板点「自动圆孔 ROI」，调半径后取谱。按原图从左到右逐列向下编号。\r\n"
+    L"   3 列 4 行样品板点「自动圆孔 ROI」，调半径后取谱。按原图，左列向下、中列向上、右列向下。\r\n"
     L"4. 点击「撤销选点」或按 Ctrl+Z 撤销最近的点、ROI 或整批自动选区。\r\n"
     L"   点和 ROI 合计最多 20 个；右侧表格显示最新一条。±SD 为区域总体标准差。\r\n"
     L"5. 滚轮缩放，右键/中键拖动，双击恢复适应窗口；旋转只影响显示。\r\n"

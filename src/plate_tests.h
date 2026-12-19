@@ -25,7 +25,7 @@ static int plateRegression(const wstring& root,const wstring& out,const wstring&
                 synthetic.pixels[(130+54*(i%4)+y)*640+263+56*(i/4)+x]=0xbebebe;
         }
         auto found=detectPlate(synthetic);
-        check(found.size()==11&&found[4].id==5&&found[5].id==7&&found[10].id==12,"interior gap");
+        check(found.size()==11&&found[4].id==5&&found[5].id==6&&found[6].id==8&&found[10].id==12,"interior gap");
         const auto rows=loadSampleInfo(map);
         check(rows.size()==12,"expected 12 map rows");
         SetWindowPos(a.win,nullptr,-30000,-30000,1260,1010,SWP_NOACTIVATE|SWP_NOZORDER);
@@ -44,6 +44,11 @@ static int plateRegression(const wstring& root,const wstring& out,const wstring&
             a.fit=false;a.zoom=1.3;a.panX=-29;a.panY=89;InvalidateRect(a.imageWin,nullptr,FALSE);
             check(a.shownBands[0]==189&&IsWindowEnabled(GetDlgItem(a.win,AUTO_PLATE)),"B190 button");
             PlatePreview d;check(setupPlate(d,detectPlate(sourceImage()))&&int(d.holes.size())==count,"detect");
+            for(int k=1;k<count;++k){
+                if(k%4==0)continue;
+                bool goesUp=k>=5&&k<=7;
+                check(goesUp?d.holes[k].y<d.holes[k-1].y:d.holes[k].y>d.holes[k-1].y,"well order");
+            }
             HWND win=createPlateWindow(d);check(win!=nullptr,"open dialog");
             SetWindowPos(win,nullptr,-29000,-29000,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
             ShowWindow(win,SW_SHOWNOACTIVATE);sliderTestPump(sliderTestMillis()+140);
@@ -67,7 +72,8 @@ static int plateRegression(const wstring& root,const wstring& out,const wstring&
                     return selectedCircles(d);
                 };
                 auto shifted=switchColumns(1);
-                check(shifted.ids.size()==7&&shifted.ids[0]==5&&shifted.ids[1]==7&&shifted.ids.back()==12,"two-column correction");
+                check(shifted.ids.size()==7&&shifted.ids[0]==5&&shifted.ids[1]==6&&shifted.ids[2]==8&&shifted.ids.back()==12,"two-column correction");
+                check(shifted.circles[0].y==subset.circles[2].y&&shifted.circles[3].y==subset.circles.back().y,"preserve physical wells");
                 check(switchColumns(0).ids==subset.ids,"column restoration");
             }
             for(int k=1;k<=count;k++)if(k!=2)click(k);
