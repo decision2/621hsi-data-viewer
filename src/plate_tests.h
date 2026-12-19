@@ -124,6 +124,24 @@ static int plateRegression(const wstring& root,const wstring& out,const wstring&
             if(n==352)plateSnapshot(a.win,out+L"\\focus.png");
             command(PLOT_SNV,BN_CLICKED);
             check(a.tableSnv==standardNormalVariate(displayedSeries()[2].mean),"selected SNV");
+            if(n==352){
+                a.range.lo=990;a.range.hi=1700;
+                SetWindowTextW(GetDlgItem(a.win,SNV_RANGE),snvCaption(a.range).c_str());
+                updateTable();resetPlotView();
+                int nfinite=0;
+                for(int i=0;i<a.d.h.bands;++i){
+                    bool inside=a.range.contains(a.d.h,i);
+                    if(std::isfinite(a.tableSnv[i])!=inside)throw std::runtime_error("SNV range mask");
+                    nfinite+=inside;
+                }
+                check(nfinite==202,"SNV 990-1700");
+                plateSnapshot(a.win,out+L"\\snv-range.png");
+                auto ranged=prepareDataExport(out,effective);
+                a.range=SnvRange{};
+                SetWindowTextW(GetDlgItem(a.win,SNV_RANGE),snvCaption(a.range).c_str());
+                auto saved=writeDataFolder(*ranged);
+                check(exists(saved+L"\\光谱数据_SNV.csv"),"SNV range snapshot");
+            }
             command(PLOT_SNV,BN_CLICKED);
             SendMessageW(a.plotWin,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(120,120));
             SendMessageW(a.plotWin,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(144,120));

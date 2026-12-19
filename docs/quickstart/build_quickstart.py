@@ -11,7 +11,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 HERE = Path(__file__).resolve().parent
-ASSETS = HERE / "assets" / "V4.0.2"
+ASSETS = HERE / "assets" / "V4.1"
 GUIDE = HERE / "光谱轻览_简明使用说明"
 W, H = A4
 L, R = 36, W - 36
@@ -22,7 +22,7 @@ accent, white = "#D74426", "#FFFFFF"
 for name, font in (("regular", "msyh.ttc"), ("bold", "msyhbd.ttc")):
     pdfmetrics.registerFont(TTFont(name, str(Path(os.environ["WINDIR"]) / "Fonts" / font), subfontIndex=0))
 pdf = Canvas(str(GUIDE.with_suffix(".pdf")), pagesize=A4, pageCompression=1)
-pdf.setTitle("光谱轻览使用说明 | HSI Lite 4.0.2 | 0352 样品板示例")
+pdf.setTitle("光谱轻览使用说明 | HSI Lite 4.1 | 0352 样品板示例")
 pdf.setAuthor("HSI Lite")
 md = ["# 光谱轻览使用说明 · HSI Lite 4.0", ""]
 nav = ["看图", "取谱", "样本", "导出"]
@@ -92,7 +92,7 @@ def view(file, x, y, width, crop=None, marks=(), border=True):
 
 
 def md_img(alt, asset):
-    md.extend([f"![{alt}](assets/V4.0.2/{asset})", ""])
+    md.extend([f"![{alt}](assets/V4.1/{asset})", ""])
 
 
 def page(no, heading):
@@ -103,7 +103,7 @@ def page(no, heading):
     pdf.addOutlineEntry(heading, "page"+str(no))
     md.extend(["## "+heading, ""])
     label(L, 37, "光谱轻览", 12, teal, True)
-    label(L+62, 36.5, "HSI LITE   /   V4.0.2", 9, muted, True)
+    label(L+62, 36.5, "HSI LITE   /   V4.1", 9, muted, True)
     for i, tab in enumerate(nav):
         x=R-3*49-17+49*i
         label(x, 37, tab, 9.8, teal if i==no-1 else muted, i==no-1, "center")
@@ -195,7 +195,7 @@ copy(648, "以 PL01 为例，点 ROI3 后左侧「选中样本」显示管号 N-
 copy(673, "右表跟随选中的曲线。点图内空白取消高亮，右表回到最后一个选区。导出仍包含全部选区。",size=10.6)
 copy(698, "横轴为波长或波段，纵轴为所选读数。ROI 曲线取有效像素均值，SD 表示孔内读数的离散程度。",size=10.4)
 copy(745, "在曲线上滚动缩放，按住左键平移，双击或点「恢复全图」复位。", size=10.6)
-copy(770, "点「预处理 · SNV」可比较标准化后的曲线形状。再点一次恢复原始曲线。", size=10.8)
+copy(770, "点「SNV 全波段」设波长范围，如 990–1700。点「预处理 · SNV」切换原始与标准化曲线。", size=10.8)
 
 # 3. Automatic batch and label workflow.
 page(3, "自动圈孔与样本对应")
@@ -231,18 +231,18 @@ view("roi.png", L, 140, 222, (554,48,874,93), [((661,54,760,88),None,None), ((76
 copy(160, "批量导出无需预先开图或手动画 ROI。", L+237, span-237,10.6)
 section(196,"批量匹配与核对")
 copy(217,"选数据、板表和保存目录。填起始编号、板号与半径，点「扫描并匹配」。自动选波段后，同规格沿用。",size=10.2)
-view("batch.png",L,231,span,(12,38,757,418),[((136,192,424,234),None,None),((291,241,432,278),None,None)])
+view("batch.png",L,231,span,(12,38,757,418),[((136,192,424,234),None,None),((442,285,701,332),None,None)])
 md_img("批量导出窗口，扫描阶段按对应表预计 48 孔，实际以识别结果为准","batch.png")
 copy(518,"换光照时选「重新优选」再扫描。选「手动」可指定波段。每张板独立定位，仍导出完整光谱。",size=10.6)
-copy(539,"多组混放时，选「文件前缀」再扫描。核对末尾 1–9 位编号和板号后，点「开始批量导出」。",size=10.1)
-note(552,"断号不顺延","若 data_0854 对应 PL01，缺 0855 时 0856 仍对应 PL03。到 PL29 截止，不接 YPL。")
+copy(539,"顺序为 FF1 → PL01–14 → FF2 → PL15–29 → FF3。无平场板勾「仅 PL」。核对后点「开始批量导出」。",size=10.1)
+note(552,"断号不顺延","0854 对应 FF1，0855 对应 PL01。即使缺 0855，0856 仍对应 PL02。不接 YPL。")
 copy(620,"「暂停」会等已分配的板完成。点「继续」恢复。修复异常后点「重试异常」，核对后另存到新目录。",size=10)
-copy(641,"「全部样本反射率.csv」每孔一行。「另存 SNV」对每孔均值光谱做标准化，保留原反射率。",size=10.4)
+copy(641,"点「SNV 全波段」填起止波长，按文件单位含两端。仅用区间内数据标准化，反射率另存全谱。",size=10.4)
 copy(662,"查「批量处理记录.csv」的超范围提示和「待手动处理.csv」。逐板核对标注图，预计孔数以表为准。",size=10)
 section(693,"单张图导出")
 copy(717,"选点或圈孔后点「导出数据」，核对样本信息，勾选确认，再点「确认并导出…」。",size=10.6)
 copy(740,"单图默认多存逐波段统计。开启 SNV 时另存曲线和 CSV。只保存无标注图像可按 Ctrl+Shift+S。",size=10.2)
-copy(765,"图中板号与样本信息仅供演示。用于论文前，请核对真实采集顺序、白板校正和波长单位。",size=10.3,color=muted)
+copy(765,"FF1、FF2、FF3 均为 12 孔 K61 核查面粉，管号留空。示例映射仅演示，请按实际扫描记录核对。",size=10.3,color=muted)
 pdf.save()
 GUIDE.with_suffix(".md").write_text("\n".join(md), encoding="utf-8")
 print(GUIDE.with_suffix(".pdf"))

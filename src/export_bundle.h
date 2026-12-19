@@ -42,7 +42,7 @@ static wstring curveLegendLine(const SampleInfo& sample,LabelFormat format=Label
     return sample.brand+L" "+sample.kind+L" "+sample.content;
 }
 
-static std::unique_ptr<ExportDrawing> drawExportCurve(const std::vector<SampleInfo>& samples,bool snv=false,const Dataset* batch=nullptr,const std::vector<Spectrum>* curves=nullptr) {
+static std::unique_ptr<ExportDrawing> drawExportCurve(const std::vector<SampleInfo>& samples,bool snv=false,const Dataset* batch=nullptr,const std::vector<Spectrum>* curves=nullptr,const SnvRange* range=nullptr) {
     std::vector<wstring> lines;
     int legendWidth=300;
     HDC measure=CreateCompatibleDC(nullptr);
@@ -64,7 +64,7 @@ static std::unique_ptr<ExportDrawing> drawExportCurve(const std::vector<SampleIn
     const int height=legendTop+34+int(lines.size())*24;
     return makeExportDrawing(width,height,[&](HDC dc){
         fill(dc,{0,0,width,height},RGB(255,255,255));
-        paintPlot(dc,{0,0,width,plotHeight},true,snv,batch,curves);
+        paintPlot(dc,{0,0,width,plotHeight},true,snv,batch,curves,range);
         const int left=width-24-legendWidth;
         fill(dc,{left,legendTop,width-24,height-14},RGB(246,249,253));
         for(size_t i=0;i<lines.size();++i){
@@ -106,6 +106,7 @@ struct ExportJob {
     HWND owner=nullptr;
     wstring parent,prefix,previewPath,folder,error;
     Dataset source;
+    SnvRange range;
     bool reflectance=false,stats=true;
     std::vector<Spectrum> spectra;
     std::vector<SampleInfo> samples;
@@ -116,7 +117,7 @@ static std::unique_ptr<ExportJob> prepareDataExport(const wstring& parent,const 
     std::unique_ptr<ExportJob> job(new ExportJob);
     job->parent=parent;
     job->prefix=stem(basename(a.d.dataPath))+L"_光谱数据";
-    job->reflectance=scaled();
+    job->reflectance=scaled();job->range=a.range;
     job->source=job->reflectance?a.refD:a.d;
     job->spectra=displayedSeries();
     job->samples=samples;
@@ -145,7 +146,7 @@ static wstring writeDataFolder(const ExportJob& job) {
         if(!job.curve->save(dst(2))||!job.annotated->save(dst(3))||!writeExportImage(dst(4),*job.original))
             throw std::runtime_error(u8"无法写入 PNG，请检查路径和剩余空间。");
         if(job.snvCurve){
-            exportSpectra(dst(5),job.source,job.spectra,job.reflectance,job.samples,true);
+            exportSpectra(dst(5),job.source,job.spectra,job.reflectance,job.samples,true,job.range);
             if(!job.snvCurve->save(dst(6)))throw std::runtime_error(u8"无法写入 SNV 曲线图，请检查路径和剩余空间。");
         }
     }catch(...){

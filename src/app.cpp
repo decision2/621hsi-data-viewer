@@ -25,7 +25,7 @@ const COLORREF COLORS[]={
     RGB(169,67,151),RGB(209,161,29),RGB(74,143,228),RGB(125,45,63),RGB(113,120,137)
 };
 static_assert(sizeof(COLORS)/sizeof(COLORS[0])==MaxSelections,"one color per selection");
-enum { OPEN=101,FOLDER,EXPORT_DATA,EXPORTPNG,HELP,FILES,FILTER,MODE,BANDR,BANDG,BANDB,STRETCH,APPLY,TOOL,FIT,ONE,ROTATE,CLEAR,SCALE,SHOWSD,CANCEL,BANDSLIDER,HSI_PREV,HSI_NEXT,SAMPLEINFO,UNDO_SELECTION,PLOT_SNV,PLOT_RESET,AUTO_PLATE,BATCH_EXPORT };
+enum { OPEN=101,FOLDER,EXPORT_DATA,EXPORTPNG,HELP,FILES,FILTER,MODE,BANDR,BANDG,BANDB,STRETCH,APPLY,TOOL,FIT,ONE,ROTATE,CLEAR,SCALE,SHOWSD,CANCEL,BANDSLIDER,HSI_PREV,HSI_NEXT,SAMPLEINFO,UNDO_SELECTION,PLOT_SNV,PLOT_RESET,AUTO_PLATE,BATCH_EXPORT,SNV_RANGE };
 enum { DONE=WM_APP+1, INITIAL=WM_APP+2, PROBE_DONE=WM_APP+3, ATLAS_DONE=WM_APP+4, ATLAS_BAND_READY=WM_APP+5, EXPORT_DONE=WM_APP+6 };
 enum SelectionTool { PanTool, PointTool, RectangleTool, CircleTool };
 struct PixelProbe { HWND win;Dataset data;int x=0,y=0,band=0;unsigned generation=0;double divisor=1,value=0;bool reflectance=false;wstring error; };
@@ -94,6 +94,7 @@ struct App {
     int loadBands[3]={};
     std::vector<double> tableSnv;
     PlotAxis plotX,plotY;
+    SnvRange range;
     bool snvEnabled=false,plotDragging=false;
     POINT plotLast={};
     PreviewAtlas atlas;
@@ -237,6 +238,7 @@ static void updateSelectionButtons() {
     const bool hasSelection = a.loaded && !a.busy && !a.series.empty();
     updateExportButtons();
     EnableWindow(GetDlgItem(a.win, UNDO_SELECTION), hasSelection);
+    EnableWindow(GetDlgItem(a.win, SNV_RANGE),hasSelection);
     EnableWindow(GetDlgItem(a.win, PLOT_SNV), hasSelection);
     EnableWindow(GetDlgItem(a.win, PLOT_RESET), hasSelection);
 }
@@ -252,7 +254,7 @@ static void setBusy(bool busy) {
         case BANDG:case BANDB:enabled=live&&!gray;break;
         case BANDSLIDER:case HSI_PREV:case HSI_NEXT:enabled=live&&gray&&a.loaded;break;
         case EXPORT_DATA:enabled=hasSelection&&exportReady();break;
-        case UNDO_SELECTION:case PLOT_SNV:case PLOT_RESET:enabled=hasSelection;break;
+        case UNDO_SELECTION:case SNV_RANGE:case PLOT_SNV:case PLOT_RESET:enabled=hasSelection;break;
         case AUTO_PLATE:enabled=exportReady();break;
         case SCALE:enabled=!busy&&a.loaded;break;
         case SHOWSD:enabled=!busy&&!a.snvEnabled;break;
@@ -680,24 +682,29 @@ static RECT plotArea(const RECT& rc,bool exportMean=false) {
     const LONG top=40+rows*16;
     return {74,top,std::max(75L,rc.right-24),std::max(top+1,rc.bottom-42)};
 }
-static void paintPlot(HDC dc,const RECT& rc,bool exportMean=false,bool exportSnv=false,const Dataset* batch=nullptr,const std::vector<Spectrum>* batchSeries=nullptr) {
+#include "snv_dialog.h"
+static void paintPlot(HDC dc,const RECT& rc,bool exportMean=false,bool exportSnv=false,const Dataset* batch=nullptr,const std::vector<Spectrum>* batchSeries=nullptr,const SnvRange* exportRange=nullptr) {
     const auto& h=batch?batch->h:a.d.h;
     fill(dc,rc,RGB(255,255,255));
     const bool useSnv=exportMean?exportSnv:a.snvEnabled;
+    const SnvRange& range=exportRange?*exportRange:a.range;
     const bool onlySD=!exportMean&&!useSnv&&selection(a.sd)==2;
     const bool cursorVisible=!exportMean&&a.shownGray;
     const auto& series=batch?*batchSeries:displayedSeries();
     if(!exportMean){curvePaths.clear();curvePaths.resize(series.size());}
     const int focus=exportMean||activeCurve>=int(series.size())?-1:activeCurve;
-    RECT title={14,6,rc.right-14,31};text(dc,title,useSnv?L"SNV 光谱":onlySD?L"区域标准差光谱":L"完整光谱",INK,a.bold);
+    RECT title={14,6,rc.right-14,31};text(dc,title,useSnv?snvCaption(range):onlySD?L"区域标准差光谱":L"完整光谱",INK,a.bold);
     if(series.empty()){RECT hint={10,60,rc.right-10,rc.bottom-18};text(dc,hint,L"选一个点或 ROI，即可查看完整光谱。",MUTED,a.font,DT_CENTER|DT_WORDBREAK);return;}
     double xmin=1,xmax=h.bands;
     if(!h.wavelengths.empty()){auto mm=std::minmax_element(h.wavelengths.begin(),h.wavelengths.end());xmin=*mm.first;xmax=*mm.second;}
+    if(useSnv&&range.active()){
+        xmin=std::max(xmin,range.lo);xmax=std::min(xmax,range.hi);
+    }
     if(xmax<=xmin)xmax=xmin+1;
     double ymin=1e300,ymax=-1e300,div=batch?h.scale:divisor();
     const bool sd=!exportMean&&!useSnv&&selection(a.sd)==1;
     std::vector<std::vector<double>> snvValues;
-    if(useSnv)for(const auto& s:series)snvValues.push_back(standardNormalVariate(s.mean));
+    if(useSnv)for(const auto& s:series)snvValues.push_back(snvSpectrum(s.mean,h,range));
     auto plotValue=[&](size_t k,int b){return useSnv?snvValues[k][b]:(onlySD?series[k].sd[b]:series[k].mean[b])/div;};
     for(size_t k=0;k<series.size();++k)for(size_t b=0;b<series[k].mean.size();++b){
         const double v=plotValue(k,int(b));
@@ -836,7 +843,7 @@ static void updateTable() {
     LVCOLUMNW heading={};heading.mask=LVCF_TEXT;heading.pszText=(LPWSTR)(a.snvEnabled?L"SNV":L"均值");ListView_SetColumn(a.table,2,&heading);
     const auto& series=displayedSeries();
     const int rows=series.empty()?0:a.d.h.bands;
-    a.tableSnv=a.snvEnabled&&rows?standardNormalVariate(series[tableIndex()].mean):std::vector<double>();
+    a.tableSnv=a.snvEnabled&&rows?snvSpectrum(series[tableIndex()].mean,a.d.h,a.range):std::vector<double>();
     ListView_SetItemCountEx(a.table,rows,LVSICF_NOSCROLL);
     InvalidateRect(a.table,nullptr,FALSE);
     highlightBand();
@@ -1014,7 +1021,12 @@ static void finished(Result* raw) {
     if(r->type==PlateSample&&a.cancel&&r->error.empty())r->error=L"操作已取消。";
     if(!r->error.empty()){setBusy(false);status(r->type==Render&&!a.frameCurrent?r->error+L" 请点击「刷新图像」加载完整预览后再导出。":r->error);if(r->type==PlateSample&&r->error!=L"操作已取消。")errorBox(L"圆孔光谱提取失败，原选区已保留。\r\n"+r->error);else if(r->error!=L"操作已取消。")errorBox(L"文件未能读取。\r\n\r\n"+r->error+L"\r\n\r\n请确认 HDR 与数据文件配套、文件没有截断。原始数据未被修改。");pumpRender();startRequestedAtlas();return;}
     if(r->type==Scan){a.paths=std::move(r->paths);filterList();if(a.visible.empty()){setBusy(false);status(L"没有找到 RAW / DAT / IMG / BIL / BIP / BSQ 数据。可直接打开 HDR 文件。");return;}SendMessageW(a.list,LB_SETCURSEL,0,0);openPath(a.visible[0]);return;}
-    if(r->type==Load){a.cache.clear();a.cacheBytes=0;a.pendingRender.reset();a.d=std::move(r->d);a.refD=std::move(r->refD);a.atlas=PreviewAtlas{};resetSelections();a.loaded=true;a.rotation=0;a.fit=true;a.panX=a.panY=0;bandsInfo(r->bands);metaInfo();updateTable();SetWindowTextW(a.win,(L"光谱轻览 HSI Lite 4.0.2  —  "+a.d.label).c_str());}
+    if(r->type==Load&&a.range.active()&&(r->d.h.wavelengths!=a.d.h.wavelengths||r->d.h.unit!=a.d.h.unit)){
+        a.range=SnvRange{};a.snvEnabled=false;
+        SetWindowTextW(GetDlgItem(a.win,SNV_RANGE),L"SNV 全波段");
+        SetWindowTextW(GetDlgItem(a.win,PLOT_SNV),L"预处理 · SNV");
+    }
+    if(r->type==Load){a.cache.clear();a.cacheBytes=0;a.pendingRender.reset();a.d=std::move(r->d);a.refD=std::move(r->refD);a.atlas=PreviewAtlas{};resetSelections();a.loaded=true;a.rotation=0;a.fit=true;a.panX=a.panY=0;bandsInfo(r->bands);metaInfo();updateTable();SetWindowTextW(a.win,(L"光谱轻览 HSI Lite 4.1.0  —  "+a.d.label).c_str());}
     const int selectedBand = selection(a.band[0]);
     const bool superseded = a.pendingRender ||
         (a.bandDragging && (r->bands[0] != selectedBand || cachedAtlasForBand(selectedBand)));
@@ -1082,7 +1094,7 @@ static void exportPNG() {
     }catch(const std::exception& error){errorBox(wide(error.what()));}
 }
 static void help() {MessageBoxW(a.win,
-    L"光谱轻览 HSI Lite  4.0.2\r\n\r\n"
+    L"光谱轻览 HSI Lite  4.1.0\r\n\r\n"
     L"1. 打开 HDR、RAW、DAT，或打开整个数据文件夹。也可直接拖入。\r\n"
     L"2. 默认单波段：拖动波段滑条即可实时更新；左右按钮或方向键逐波段切换。\r\n"
     L"   波段下拉框、RGB 波段及拉伸方式也会自动更新，不必再点击刷新。\r\n"
@@ -1096,14 +1108,14 @@ static void help() {MessageBoxW(a.win,
     L"6. 在「样本信息」选袋号，自动填写品牌和槽位筋度，再填内容和管编号。每页最多 10 行。\r\n"
     L"   可从「板孔信息导入」按板号读取对应表，按孔位顺序画 ROI。\r\n"
     L"   点击「导出数据」并勾选核对后，后台保存光谱 CSV、逐波段统计、曲线图、标注图和原图。\r\n"
-    L"   批量导出：选择反射率目录、板表和起始编号，扫描并核对后导出，异常板单列。\r\n"
+    L"   批量导出：FF1 → PL01–14 → FF2 → PL15–29 → FF3。无平场板勾选「仅 PL」。\r\n"
     L"   只保存当前无标注图像可按 Ctrl+Shift+S，无需选点或填写样本。\r\n"
     L"   曲线图与 CSV 导出均值，图例按颜色标注所选标签与内容。\r\n\r\n"
     L"下方是所选点/区域的完整光谱，切换显示波段不会改变它。\r\n"
     L"竖虚线和曲线圆点指示当前图像的波段，右侧表格同步定位。\r\n"
     L"单击曲线或编号可高亮选区，左下显示样本信息，右表同步切换。点图内空白取消。\r\n"
     L"在曲线内滚轮缩放，左键拖动平移；双击或点「恢复全图」复位。\r\n"
-    L"点「预处理 · SNV」切换；启用时额外导出 SNV 光谱 CSV 与曲线图。\r\n"
+    L"点「SNV 全波段」设起止波长。仅 SNV 裁剪，原光谱保留全部波段。\r\n"
     L"统计选项：均值、均值±SD、仅SD；单像素的区域 SD 为 0。\r\n"
     L"快速拖动时可能先显示较小预览，松开后恢复正常分辨率。\r\n\r\n"
     L"波段从 1 开始，图像 x（列）/y（行）从 0 开始，ROI 包含两端像素。\r\n"
@@ -1154,8 +1166,9 @@ static void layout() {
     int imageY=gray?216:177;move(a.imageWin,main,imageY,mw,std::max(90,plotY-imageY-10));
     int tw=std::min(330,std::max(262,mw/3));
     move(GetDlgItem(a.win,PLOT_SNV),main,plotY,124,26);
-    move(GetDlgItem(a.win,PLOT_RESET),main+132,plotY,86,26);
-    move(curveSummary,main+232,plotY,mw-232,26);
+    move(GetDlgItem(a.win,SNV_RANGE),main+130,plotY,155,26);
+    move(GetDlgItem(a.win,PLOT_RESET),main+291,plotY,86,26);
+    move(curveSummary,main+386,plotY,std::max(0,mw-386),26);
     move(a.plotWin,main,plotY+30,mw-tw-10,bottom-30);
     move(a.table,main+mw-tw,plotY+30,tw,bottom-30);
     move(a.status,14,h-28,w-222,24);move(a.progress,w-200,h-24,184,16);
@@ -1191,7 +1204,7 @@ static void createControls() {
     button(L"〈",HSI_PREV);button(L"〉",HSI_NEXT);
     a.scale=combo(SCALE,{L"值：反射率",L"值：RAW/原始值"});
     a.sd=combo(SHOWSD,{L"均值",L"均值±SD",L"仅 SD"});
-    button(L"预处理 · SNV",PLOT_SNV);button(L"恢复全图",PLOT_RESET);
+    button(L"预处理 · SNV",PLOT_SNV);button(L"SNV 全波段",SNV_RANGE);button(L"恢复全图",PLOT_RESET);
     a.imageWin=CreateWindowExW(0,L"HSILite.Image",L"图像预览",WS_CHILD|WS_VISIBLE,0,0,0,0,a.win,0,GetModuleHandleW(0),0);
     curveSummary=control(L"STATIC",L"",0,SS_CENTERIMAGE|SS_ENDELLIPSIS|SS_NOPREFIX);
     a.plotWin=CreateWindowExW(WS_EX_STATICEDGE,L"HSILite.Plot",L"光谱曲线",WS_CHILD|WS_VISIBLE,0,0,0,0,a.win,0,GetModuleHandleW(0),0);
@@ -1212,9 +1225,16 @@ static void command(int id,int code) {
     case FILE_DETAILS:if(a.loaded)MessageBoxW(a.win,fileDetails.c_str(),L"文件详情",MB_OK|MB_ICONINFORMATION);break;
     case AUTO_PLATE:openPlateDialog();break;
     case UNDO_SELECTION:undoSelection();break;
+    case SNV_RANGE:
+        if(!displayedSeries().empty()&&editSnv(a.win,a.range,&a.d.h)){
+            SetWindowTextW(GetDlgItem(a.win,SNV_RANGE),snvCaption(a.range).c_str());
+            if(!a.snvEnabled)command(PLOT_SNV,BN_CLICKED);
+            resetPlotView();updateTable();status(snvCaption(a.range)+L" · 原始光谱仍保留全部波段");
+        }
+        break;
     case PLOT_SNV:
         if(!displayedSeries().empty()){
-            a.snvEnabled=!a.snvEnabled;
+            a.snvEnabled=!a.snvEnabled;a.plotX=PlotAxis{};
             a.plotY=PlotAxis{};
             SetWindowTextW(GetDlgItem(a.win,PLOT_SNV),a.snvEnabled?L"SNV 已开启":L"预处理 · SNV");
             EnableWindow(a.sd,!a.snvEnabled);
@@ -1634,8 +1654,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
     if(argc>1&&wstring(argv[1])==L"--inspect"){int code=inspect(argc,argv);LocalFree(argv);return code;}
     if(argc==4&&wstring(argv[1])==L"--check-board-maps"){int code=checkBoardMaps(argv[2],argv[3]);LocalFree(argv);return code;}
     platebatch::Dialog batchTest;
-    if(argc>=10&&argc<=12&&wstring(argv[1])==L"--test-batch"){
-        if(argc==12)batchTest.filter=lower(argv[11]);
+    if(argc>=10&&(argc<=12||argc==14)&&wstring(argv[1])==L"--test-batch"){
+        batchTest.onlyPL=(_wtoi(argv[9])&4)==0;
+        if(argc==14){batchTest.range.lo=_wtof(argv[12]);batchTest.range.hi=_wtof(argv[13]);}
+        if(argc>=12)batchTest.filter=lower(argv[11]);
         if(argc>=11)batchTest.last=_wtoi(argv[10]);
         batchTest.test=true;batchTest.root=argv[2];batchTest.maps=argv[3];batchTest.parent=argv[4];
         batchTest.first=_wtoi(argv[5]);batchTest.base=_wtoi(argv[6]);batchTest.radius=_wtoi(argv[7]);batchTest.band=_wtoi(argv[8]);

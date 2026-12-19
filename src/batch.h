@@ -6,6 +6,23 @@ inline wstring digits(int n,int width){
     wstring v=std::to_wstring(n);
     return wstring(std::max(0,width-int(v.size())),L'0')+v;
 }
+// Official scan positions from the 2026-12-18 board list, one-based.
+static wstring boardName(int pos,bool onlyPL){
+    if(pos<1||pos>(onlyPL?29:32))return L"";
+    if(!onlyPL){
+        if(pos==1)return L"FF1";
+        if(pos==16)return L"FF2";
+        if(pos==32)return L"FF3";
+        pos-=pos<16?1:2;
+    }
+    return L"PL"+digits(pos,2);
+}
+static void boardList(HWND w,bool onlyPL,int index){
+    SendDlgItemMessageW(w,15,CB_RESETCONTENT,0,0);
+    for(int i=1;i<=(onlyPL?29:32);++i)
+        SendDlgItemMessageW(w,15,CB_ADDSTRING,0,LPARAM(boardName(i,onlyPL).c_str()));
+    SendDlgItemMessageW(w,15,CB_SETCURSEL,index-1,0);
+}
 struct Item {
     wstring number,board,path,problem;
     std::vector<SampleInfo> rows;
@@ -16,6 +33,8 @@ struct Item {
 struct Run {
     wstring root,maps,parent,folder,error,preview;
     int first=355,base=1,band=190,radius=15,last=-1;
+    SnvRange range;
+    bool onlyPL=false;
     bool snv=false,stats=false,scanOnly=true;
     std::vector<Item> items;
     volatile LONG stop=0;
@@ -91,7 +110,8 @@ static void plan(Run& r){
     r.prefixes.clear();r.unverified.clear();
     r.root=extended(r.root);r.maps=extended(r.maps);r.parent=extended(r.parent);
     r.items.clear();r.eligible=0;r.preview.clear();
-    require(r.first>=0&&r.first<=999999999&&r.base>=1&&r.base<=29&&(r.mode!=2||r.band>=1)&&r.radius>=1&&
+    const int limit=r.onlyPL?29:32;
+    require(r.first>=0&&r.first<=999999999&&r.base>=1&&r.base<=limit&&(r.mode!=2||r.band>=1)&&r.radius>=1&&
         r.radius<=1000000&&(r.last==-1||(r.last>=r.first&&r.last<=999999999)),L"请检查起止编号、板号、波段和半径。");
     require(availableDirectory(r.root)&&availableDirectory(r.maps)&&availableDirectory(r.parent),L"请选择有效的数据、对应表和保存目录。");
     std::vector<wstring> paths;collect(r,r.root,paths);
@@ -126,22 +146,22 @@ static void plan(Run& r){
     else r.retryEnd=last;
     require(last>=r.first||!numbered.empty()||!r.items.empty(),L"没有匹配的数据。请检查前缀、起止编号和反射率 HDR。");
     int gaps=0;
-    // Never walk a potentially huge numeric gap beyond the 29 available plates.
-    for(int n=r.first;n<=std::min(last,r.first+29-r.base);++n)
+    // Never walk a potentially huge numeric gap beyond the available plates.
+    for(int n=r.first;n<=std::min(last,r.first+limit-r.base);++n)
         if(!r.retry||!r.skip.count(std::to_wstring(n)))numbered[n];
     for(auto& entry:numbered){
         if(r.stopped())return;
         int n=entry.first,b=r.base+n-r.first;
         auto& group=numbered[n];
-        if(group.empty()&&b>29)continue;
+        if(group.empty()&&b>limit)continue;
         bool missing=group.empty();
         if(missing)group.push_back(L"");
         for(const auto& path:group){
-            Item it;it.number=missing?digits(n,width):ids.at(path);it.path=path;it.board=b<=29?L"PL"+digits(b,2):L"";
+            Item it;it.number=missing?digits(n,width):ids.at(path);it.path=path;it.board=boardName(b,r.onlyPL);
             if(missing){++gaps;it.problem=L"断号：缺少反射率文件";}
             else if(group.size()>1){if(path==group.front())++duplicates;it.problem=L"编号重复，请选前缀或分目录处理";}
             else if(r.unverified.count(path))it.problem=r.unverified.at(path);
-            else if(b>29)it.problem=L"超过 PL29，不接 YPL";
+            else if(b>limit)it.problem=r.onlyPL?L"超过 PL29，不接 YPL":L"超过 FF3，不接 YPL";
             else if(lower(path.substr(stem(path).size()))==L".hdr")it.problem=L"缺少配套数据文件";
             else try{
                 auto table=r.maps+L"\\"+it.board+L".csv";
@@ -163,12 +183,14 @@ static void plan(Run& r){
             r.items.push_back(std::move(it));
         }
     }
+    int snvCount=r.snv&&r.eligible?r.range.validate(r.axis):0;
     chooseBand(r);
     if(r.stopped())return;
     SYSTEM_INFO cpu;GetSystemInfo(&cpu);MEMORYSTATUSEX mem={};mem.dwLength=sizeof(mem);
     int budget=GlobalMemoryStatusEx(&mem)?int(mem.ullAvailPhys/(512ULL<<20)):1;
     r.workers=std::max(1,std::min({4,int(cpu.dwNumberOfProcessors),budget,r.eligible}));
     r.preview=(r.bandNote.empty()?wstring():r.bandNote+L"   ")+L"可处理 "+std::to_wstring(r.eligible)+L"   断号 "+std::to_wstring(gaps)+L"   待核对 "+std::to_wstring(r.items.size()-r.eligible)+L"   重号 "+std::to_wstring(duplicates)+L"   预计 "+std::to_wstring(expected)+L" 孔   并行 "+std::to_wstring(r.workers)+L"   排除 "+std::to_wstring(excluded)+L"\r\n";
+    if(snvCount)r.preview+=snvCaption(r.range)+L"   "+std::to_wstring(snvCount)+L" 个波段，按文件波长数值计算，原始反射率保留全谱。\r\n";
     for(auto& it:r.items)r.preview+=it.number+L"  "+it.board+L"  "+(it.problem.empty()?L"待识别":it.problem)+L"  "+it.path+L"\r\n";
 }
 static std::string field(const wstring& s){return utf8(csvInfoQuote(s));}
@@ -178,6 +200,7 @@ static std::string matrix(const Item& it,const ExportJob& job,bool snv,bool head
     if(head){
         os<<u8"文件编号,板号,样本编号,管编号,袋号,品牌,槽位筋度,内容,圆心x,圆心y,半径,反射率文件";
         for(int i=0;i<h.bands;++i){
+            if(snv&&!job.range.contains(h,i))continue;
             os<<',';
             if(h.wavelengths.empty())os<<"Band_"<<i+1;else os<<h.wavelengths[i];
         }
@@ -187,8 +210,10 @@ static std::string matrix(const Item& it,const ExportJob& job,bool snv,bool head
         const auto& s=job.spectra[i];const auto& m=job.samples[i];
         os<<field(it.number)<<','<<field(it.board)<<','<<field(m.id)<<','<<field(m.tube)<<','<<field(m.bag)<<','
           <<field(m.brand)<<','<<field(m.kind)<<','<<field(m.content)<<','<<s.circle.x<<','<<s.circle.y<<','<<s.circle.radius<<','<<field(basename(it.path));
-        auto values=snv?standardNormalVariate(s.mean):s.mean;
-        for(double x:values){
+        auto values=snv?snvSpectrum(s.mean,h,job.range):s.mean;
+        for(int b=0;b<h.bands;++b){
+            if(snv&&!job.range.contains(h,b))continue;
+            double x=values[b];
             double v=snv?x:x/h.scale;
             require(std::isfinite(v),L"含无效波段或无法计算 SNV："+m.id);
             os<<','<<v;
@@ -216,7 +241,7 @@ static void extract(Run& r,Item& it){
     job.spectra=cube.circleSpectra(circles,&r.stop);
     for(size_t i=0;i<holes.size();++i)job.spectra.at(i).label=L"ROI "+std::to_wstring(holes[i].id);
     job.samples=orderedSampleInfo(job.spectra,it.rows);
-    job.reflectance=true;job.original=image;job.stats=r.stats;
+    job.range=r.range;job.reflectance=true;job.original=image;job.stats=r.stats;
     job.prefix=it.board+L"_"+it.number;job.parent=r.folder;
     it.raw=matrix(it,job,false,true);
     if(r.snv)it.snv=matrix(it,job,true,true);
@@ -227,7 +252,7 @@ static void extract(Run& r,Item& it){
     for(auto& hole:holes)if(r.radius>=.9*hole.radius*step){it.warning+=L" ROI 接近孔壁，请核对标注图";break;}
     if(h.wavelengths.empty())it.warning+=L" 仅有波段号，缺少波长";
     job.curve=drawExportCurve(job.samples,false,&job.source,&job.spectra);
-    if(r.snv)job.snvCurve=drawExportCurve(job.samples,true,&job.source,&job.spectra);
+    if(r.snv)job.snvCurve=drawExportCurve(job.samples,true,&job.source,&job.spectra,&job.range);
     job.annotated=drawAnnotatedImage(image.get(),&job.source,&job.spectra);
     if(r.stopped())throw std::runtime_error("Cancelled");
     writeDataFolder(job);
@@ -330,8 +355,8 @@ static int parse(HWND w,int id,int maxLen){
 static void saveOptions(Dialog& d){
     if(d.test||d.prefs.empty())return;
     d.histories[0].remember(d.root);d.histories[1].remember(d.maps);d.histories[2].remember(d.parent);
-    try{std::ostringstream s;s<<d.first<<" "<<d.base<<" "<<d.band<<" "<<d.radius<<" "<<d.snv<<" "<<d.stats;
-        writeText(d.prefs+L"\\batch.txt",s.str());}catch(...){}
+    try{std::ostringstream s;s<<d.first<<" "<<d.base<<" "<<d.band<<" "<<d.radius<<" "<<d.snv<<" "<<d.stats<<" "<<d.onlyPL<<" "<<std::setprecision(17)<<d.range.lo<<" "<<d.range.hi;
+        writeText(d.prefs+L"\\batch41.txt",s.str());}catch(...){}
 }
 static INT_PTR CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     if(msg==WM_INITDIALOG)SetWindowLongPtrW(w,DWLP_USER,lp);
@@ -343,10 +368,12 @@ static INT_PTR CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         if(msg==WM_INITDIALOG){
             d.win=w;
             if(d.test)SetWindowPos(w,nullptr,-29000,-29000,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
-            SetWindowTextW(w,L"批量导出反射率  ·  PL01 – PL29");
+            SetWindowTextW(w,L"批量导出反射率  ·  FF1 → PL01–14 → FF2 → PL15–29 → FF3");
             int n=101;
-            for(auto name:{L"数据目录",L"板孔对应表",L"保存位置",L"起始编号",L"对应板号",L"结束编号（留空自动）",L"ROI 半径 / px",L"识别波段",L"断号留空，PL29 后不接 YPL。"})set(n++,name);
+            for(auto name:{L"数据目录",L"板孔对应表",L"保存位置",L"起始编号",L"对应板号",L"结束编号（留空自动）",L"ROI 半径 / px",L"识别波段"})set(n++,name);
             set(110,L"文件前缀");
+            set(33,snvCaption(d.range));set(34,L"仅 PL");
+            CheckDlgButton(w,34,d.onlyPL?BST_CHECKED:BST_UNCHECKED);
             SendDlgItemMessageW(w,41,EM_SETLIMITTEXT,4000000,0);
             set(47,L"重试异常");
             ShowWindow(GetDlgItem(w,46),SW_HIDE);ShowWindow(GetDlgItem(w,47),SW_HIDE);
@@ -354,8 +381,7 @@ static INT_PTR CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
             SendDlgItemMessageW(w,19,CB_SETCURSEL,0,0);
             for(int k=21;k<=23;k++)set(k,L"浏览…");
             set(11,d.root);set(12,d.maps);set(13,d.parent);set(14,digits(d.first,4));
-            for(int i=1;i<=29;++i)SendDlgItemMessageW(w,15,CB_ADDSTRING,0,LPARAM((L"PL"+digits(i,2)).c_str()));
-            SendDlgItemMessageW(w,15,CB_SETCURSEL,d.base-1,0);
+            boardList(w,d.onlyPL,d.base);
             if(d.last>=0)set(16,digits(d.last,4));
             set(17,std::to_wstring(d.radius));for(auto name:{L"自动",L"重新优选",L"手动"})SendDlgItemMessageW(w,20,CB_ADDSTRING,0,LPARAM(name));
             SendDlgItemMessageW(w,20,CB_SETCURSEL,d.mode,0);
@@ -363,7 +389,7 @@ static INT_PTR CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
             set(31,L"另存 SNV");set(32,L"逐波段统计");
             CheckDlgButton(w,31,d.snv?BST_CHECKED:BST_UNCHECKED);CheckDlgButton(w,32,d.stats?BST_CHECKED:BST_UNCHECKED);
             set(43,L"扫描并匹配");set(44,L"打开结果目录");set(45,L"开始批量导出");set(2,L"关闭");
-            set(41,L"先扫描，再按需选择前缀并重新扫描。无 REFLECTANCE_ 的 DAT 需 HDR 明确标注反射率。\r\n示例：data_0854 → PL01，data_0855 → PL02。请按本次实际采集编号修改。");
+            set(41,L"先扫描，再按需选择前缀并重新扫描。无 REFLECTANCE_ 的 DAT 需 HDR 明确标注反射率。\r\n示例：0854 → FF1，0855 → PL01。未扫描平场板时勾选「仅 PL」。断号留空，不接 YPL。");
             set(42,L"自动优选一次，同规格沿用。光照变化时选「重新优选」再扫描。");
             enable(44,false);enable(45,false);d.initializing=false;
             if(d.test)PostMessageW(w,WM_COMMAND,43,0);
@@ -435,7 +461,12 @@ static INT_PTR CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
             d.retry=true;enable(45,false);set(41,L"重扫异常板，核对后导出至新目录。");
             begin(d,true);return TRUE;
         }
-        if((id>=11&&id<=20&&(HIWORD(wp)==EN_CHANGE||HIWORD(wp)==CBN_SELCHANGE))||id==31||id==32){
+        if(id==33){
+            if(!editSnv(w,d.range))return TRUE;
+            set(33,snvCaption(d.range));CheckDlgButton(w,31,BST_CHECKED);
+        }
+        if(id==34)boardList(w,checked(GetDlgItem(w,34)),1);
+        if((id>=11&&id<=20&&(HIWORD(wp)==EN_CHANGE||HIWORD(wp)==CBN_SELCHANGE))||id==31||id==32||id==33||id==34){
             if(id==20){
                 d.mode=selection(GetDlgItem(w,20));enable(18,d.mode==2);
                 if(d.mode==2&&value(w,18).empty())set(18,std::to_wstring(d.band));
@@ -458,7 +489,7 @@ static INT_PTR CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
                 int idx=selection(GetDlgItem(w,19));
                 d.filter=idx>0?d.options.at(idx-1):L"";
             }
-            d.first=parse(w,14,9);d.base=selection(GetDlgItem(w,15))+1;
+            d.onlyPL=checked(GetDlgItem(w,34));d.first=parse(w,14,9);d.base=selection(GetDlgItem(w,15))+1;
             d.last=value(w,16).empty()?-1:parse(w,16,9);
             d.radius=parse(w,17,6);d.mode=selection(GetDlgItem(w,20));
             if(d.mode==2)d.band=parse(w,18,8);
@@ -492,12 +523,19 @@ static void openBatch(){
     d.root=d.histories[0].initialDirectory();if(d.root.empty())d.root=a.openFolders.initialDirectory();
     d.maps=d.histories[1].initialDirectory();
     wchar_t path[MAX_PATH]={};GetModuleFileNameW(nullptr,path,MAX_PATH);
-    if(d.maps.empty())d.maps=dirname(path)+L"\\板孔信息导入";
+    auto bundled=dirname(path)+L"\\板孔信息导入";
+    if(d.maps.empty()||(!exists(d.maps+L"\\FF1.csv")&&exists(bundled+L"\\FF1.csv")&&
+       basename(d.maps)==L"板孔信息导入"&&exists(dirname(d.maps)+L"\\HSIViewer-V4-x64.exe")))d.maps=bundled;
     d.parent=d.histories[2].initialDirectory();if(d.parent.empty())d.parent=a.exportFolders.initialDirectory();
     d.radius=a.plateRadius;
-    try{if(!d.prefs.empty()&&exists(d.prefs+L"\\batch.txt")){
-        std::istringstream s(readText(d.prefs+L"\\batch.txt"));s>>d.first>>d.base>>d.band>>d.radius>>d.snv>>d.stats;
-    }}catch(...){}
+    try{
+        bool current=exists(d.prefs+L"\\batch41.txt");
+        if(!d.prefs.empty()&&(current||exists(d.prefs+L"\\batch.txt"))){
+            std::istringstream s(readText(d.prefs+(current?L"\\batch41.txt":L"\\batch.txt")));
+            int pos=1;s>>d.first>>pos>>d.band>>d.radius>>d.snv>>d.stats;
+            if(current&&(s>>d.onlyPL>>d.range.lo>>d.range.hi)&&pos>=1&&pos<=(d.onlyPL?29:32))d.base=pos;
+        }
+    }catch(...){}
     platebatch::display(d);
 }
 

@@ -100,9 +100,18 @@ public:
     void fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::atomic<int>* priorityBand,
                           int firstBand, const std::function<void(int)>& onBandReady);
 };
+struct SnvRange {
+    double lo=0,hi=0;
+    bool active() const {return lo!=0||hi!=0;}
+    bool contains(const Header& h,int b) const {
+        return !active()||(!h.wavelengths.empty()&&h.wavelengths[b]>=lo&&h.wavelengths[b]<=hi);
+    }
+    int validate(const Header& h) const;
+};
+std::vector<double> snvSpectrum(const std::vector<double>& values,const Header& h,const SnvRange& range);
 std::vector<double> standardNormalVariate(const std::vector<double>& spectrum);
 void exportSpectra(const std::wstring& path, const Dataset& d, const std::vector<Spectrum>& series, bool reflectance,
-                   const std::vector<SampleInfo>& samples={}, bool snv=false);
+                   const std::vector<SampleInfo>& samples={}, bool snv=false,const SnvRange& range=SnvRange());
 void exportBandStatistics(const std::wstring& path, const Dataset& d, const std::vector<Spectrum>& series,
                           bool reflectance, const std::vector<SampleInfo>& samples);
 void exportInspect(const std::wstring& folder, const Dataset& d, const Spectrum& p, const Spectrum& roi, const Image& image);

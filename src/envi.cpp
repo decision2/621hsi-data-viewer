@@ -678,6 +678,25 @@ std::vector<double> standardNormalVariate(const std::vector<double>& spectrum) {
     return result;
 }
 
+int SnvRange::validate(const Header& h) const {
+    if(!active())return h.bands;
+    if(!std::isfinite(lo)||!std::isfinite(hi)||lo<0||lo>=hi)
+        throw std::runtime_error(u8"请填写递增的起止波长。");
+    if(h.wavelengths.empty())throw std::runtime_error(u8"文件没有波长信息，请使用全波段 SNV。");
+    int n=0;
+    for(int b=0;b<h.bands;++b)if(contains(h,b))++n;
+    if(n<2)throw std::runtime_error(u8"SNV 范围内不足两个波段，请检查波长范围和单位。");
+    return n;
+}
+std::vector<double> snvSpectrum(const std::vector<double>& values,const Header& h,const SnvRange& range){
+    if(!range.active())return standardNormalVariate(values);
+    range.validate(h);
+    if(values.size()!=size_t(h.bands))throw std::runtime_error("SNV axis mismatch");
+    auto masked=values;
+    for(int b=0;b<h.bands;++b)if(!range.contains(h,b))masked[b]=NaN;
+    return standardNormalVariate(masked);
+}
+
 bool hasFlourBags(const std::vector<SampleInfo>& rows) {
     return std::any_of(rows.begin(),rows.end(),[](const SampleInfo& row){return !row.bag.empty();});
 }
@@ -686,11 +705,11 @@ bool hasTubeNumbers(const std::vector<SampleInfo>& rows) {
 }
 
 void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<Spectrum>& series,bool reflectance,
-                   const std::vector<SampleInfo>& samples,bool snv) {
+                   const std::vector<SampleInfo>& samples,bool snv,const SnvRange& range) {
     if(reflectance&&!(d.h.scale>0))throw std::runtime_error("Reflectance scale factor is unavailable");
     if(!samples.empty()&&samples.size()!=series.size())throw std::runtime_error("Sample metadata count does not match spectra");
     std::ostringstream out;out.imbue(std::locale::classic());out<<"\xef\xbb\xbf"<<quote(utf8(snv?L"SNV；行：样本（坐标/范围）；列：波长":L"行：样本（坐标/范围）；列：波长"))<<std::setprecision(15);
-    for(int b=0;b<d.h.bands;b++){out<<',';if(d.h.wavelengths.empty())out<<"Band_"<<b+1;else out<<d.h.wavelengths[b];}
+    for(int b=0;b<d.h.bands;b++){if(snv&&!range.contains(d.h,b))continue;out<<',';if(d.h.wavelengths.empty())out<<"Band_"<<b+1;else out<<d.h.wavelengths[b];}
     const bool hasBag=hasFlourBags(samples);
     const bool hasTube=hasTubeNumbers(samples);
     if(!samples.empty())out<<','<<quote(utf8(L"品牌"))<<','<<quote(utf8(L"槽位筋度"))<<','<<quote(utf8(L"内容"));
@@ -704,9 +723,9 @@ void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<S
         else if(s.width==1&&s.height==1)label+=" (x="+std::to_string(s.x)+",y="+std::to_string(s.y)+")";
         else label+=" (x1="+std::to_string(s.x)+",y1="+std::to_string(s.y)+",x2="+std::to_string(s.x+s.width-1)+",y2="+std::to_string(s.y+s.height-1)+")";
         out<<quote(label);
-        const auto transformed=snv?standardNormalVariate(s.mean):std::vector<double>();
+        const auto transformed=snv?snvSpectrum(s.mean,d.h,range):std::vector<double>();
         const auto& values=snv?transformed:s.mean;
-        for(int b=0;b<d.h.bands;b++){out<<',';if(std::isfinite(values[b]))out<<values[b]/(snv?1.:divisor);}
+        for(int b=0;b<d.h.bands;b++){if(snv&&!range.contains(d.h,b))continue;out<<',';if(std::isfinite(values[b]))out<<values[b]/(snv?1.:divisor);}
         if(!samples.empty()){const auto& info=samples[i];out<<','<<quote(utf8(info.brand))<<','<<quote(utf8(info.kind))<<','<<quote(utf8(info.content));if(hasBag)out<<','<<quote(utf8(info.bag));if(hasTube)out<<','<<quote(utf8(info.tube));}out<<"\r\n";
     }
     writeText(path,out.str());
