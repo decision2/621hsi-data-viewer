@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <cstring>
 #include <cstdlib>
+#include <unordered_set>
 
 namespace hsi {
 static const double NaN=std::numeric_limits<double>::quiet_NaN();
@@ -86,11 +87,6 @@ Header parseHeader(const std::wstring& path) {
     if(h.offset>INT64_MAX||n>UINT64_MAX/(uint64_t)h.bands/h.bytes||n*h.bands*h.bytes>(uint64_t)INT64_MAX-h.offset)throw std::runtime_error("Data dimensions overflow");
     return h;
 }
-static std::vector<std::wstring> files(const std::wstring& folder) {
-    std::vector<std::wstring> r;WIN32_FIND_DATAW f;HANDLE h=FindFirstFileW((folder+L"\\*").c_str(),&f);
-    if(h==INVALID_HANDLE_VALUE)return r;
-    do{if(!(f.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))r.push_back(folder+L"\\"+f.cFileName);}while(FindNextFileW(h,&f));FindClose(h);std::sort(r.begin(),r.end());return r;
-}
 std::wstring kind(const std::wstring& path) {
     auto n=lower(basename(path));if(n.find(L"darkref_")==0)return L"暗场";if(n.find(L"whiteref_")==0)return L"白板";if(n.find(L"reflectance_")==0)return L"反射率文件";return L"原始数据";
 }
@@ -139,15 +135,28 @@ Dataset resolve(const std::wstring& input) {
 }
 static void scanInto(const std::wstring& folder,std::vector<std::wstring>& r,int depth) {
     if(depth>24||r.size()>10000)return;
-    WIN32_FIND_DATAW f;HANDLE h=FindFirstFileW((folder+L"\\*").c_str(),&f);if(h==INVALID_HANDLE_VALUE)return;
-    do{std::wstring n=f.cFileName;if(n==L"."||n==L"..")continue;auto path=folder+L"\\"+n;
-        if(f.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)continue;
-        if(f.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)scanInto(path,r,depth+1);
-        else {auto p=n.find_last_of(L'.');auto ext=p==n.npos?L"":lower(n.substr(p));if(ext==L".raw"||ext==L".dat"||ext==L".img"||ext==L".bil"||ext==L".bip"||ext==L".bsq")r.push_back(path);}
-    }while(FindNextFileW(h,&f));FindClose(h);
-    // Include ENVI binary files without a conventional extension, once only.
-    for(const auto& p:files(folder))if(lower(p.substr(p.find_last_of(L'.')==p.npos?p.size():p.find_last_of(L'.')))==L".hdr"){
-        try{auto d=resolve(p);if(std::find(r.begin(),r.end(),d.dataPath)==r.end())r.push_back(d.dataPath);}catch(...){}
+    std::vector<std::wstring> headers;
+    std::unordered_set<std::wstring> unconventional;
+    WIN32_FIND_DATAW f;
+    HANDLE h=FindFirstFileW((folder+L"\\*").c_str(),&f);
+    if(h==INVALID_HANDLE_VALUE)return;
+    do{
+        std::wstring n=f.cFileName;
+        if(n==L"."||n==L".."||(f.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))continue;
+        auto path=folder+L"\\"+n;
+        if(f.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY){scanInto(path,r,depth+1);continue;}
+        auto p=n.find_last_of(L'.');
+        const auto ext=p==n.npos?L"":lower(n.substr(p));
+        if(ext==L".raw"||ext==L".dat"||ext==L".img"||ext==L".bil"||ext==L".bip"||ext==L".bsq")r.push_back(path);
+        else if(ext==L".hdr")headers.push_back(path);
+        else unconventional.insert(lower(n));
+    }while(FindNextFileW(h,&f));
+    FindClose(h);
+    // Conventional data files are already listed. Parse only headers for unusual names.
+    for(const auto& hdr:headers){
+        const auto base=stem(hdr);
+        if(!unconventional.count(lower(basename(base))))continue;
+        try{if(resolve(hdr).dataPath==base)r.push_back(base);}catch(const std::exception&){}
     }
 }
 std::vector<std::wstring> scan(const std::wstring& folder) {
@@ -174,6 +183,29 @@ double Cube::decode(const unsigned char* p)const {
     #undef READ
     if(!std::isfinite(v)||(d.h.hasIgnore&&v==d.h.ignore))return NaN;return v;
 }
+template<class T> static T nativeSample(const unsigned char* source) {
+    T value;
+    memcpy(&value,source,sizeof(value));
+    return value;
+}
+template<class T,bool HasIgnore> static void decodeNativeRow(const unsigned char* source,size_t stride,double* dest,int count,double ignore) {
+    for(int i=0;i<count;++i){
+        const double value=nativeSample<T>(source+size_t(i)*stride);
+        dest[i]=(!std::isfinite(value)||(HasIgnore&&value==ignore))?NaN:value;
+    }
+}
+void Cube::decodeBandRow(const unsigned char* source,size_t stride,double* dest,int count) const {
+    const auto& h=d.h;
+    if(h.byteOrder==0&&h.type==12){
+        if(h.hasIgnore)decodeNativeRow<uint16_t,true>(source,stride,dest,count,h.ignore);
+        else decodeNativeRow<uint16_t,false>(source,stride,dest,count,h.ignore);
+    }else if(h.byteOrder==0&&h.type==4){
+        if(h.hasIgnore)decodeNativeRow<float,true>(source,stride,dest,count,h.ignore);
+        else decodeNativeRow<float,false>(source,stride,dest,count,h.ignore);
+    }else{
+        for(int i=0;i<count;++i)dest[i]=decode(source+size_t(i)*stride);
+    }
+}
 uint64_t Cube::index(int x,int y,int b)const {
     const Header& h=d.h;
     if(h.interleave=="bil")return ((uint64_t)y*h.bands+b)*h.samples+x;
@@ -183,6 +215,27 @@ uint64_t Cube::index(int x,int y,int b)const {
 double Cube::value(int x,int y,int b) {
     if(x<0||y<0||b<0||x>=d.h.samples||y>=d.h.lines||b>=d.h.bands)throw std::runtime_error("Invalid pixel/band");
     unsigned char bytes[8];readAt(d.h.offset+index(x,y,b)*d.h.bytes,bytes,d.h.bytes);return decode(bytes);
+}
+// Read a short horizontal profile across bands. One contiguous read for BIL/BIP.
+std::vector<double> Cube::bandProfiles(int y,int x,int width,int first,int count){
+    const Header& h=d.h;
+    if(y<0||y>=h.lines||x<0||width<1||width>h.samples-x||first<0||count<1||
+       count>h.bands-first||uint64_t(width)*count>(16u<<20))throw std::runtime_error("Invalid profile");
+    std::vector<double> out(size_t(width)*count);
+    const auto start=index(x,y,first);
+    uint64_t bytes=(index(x+width-1,y,first+count-1)-start+1)*h.bytes;
+    bool split=h.interleave=="bsq"||bytes>(32u<<20);
+    if(split)bytes=(index(x+width-1,y,first)-start+1)*h.bytes;
+    if(bytes>(128u<<20))throw std::runtime_error("Profile too large");
+    buffer.resize(size_t(bytes));
+    if(!split)readAt(h.offset+start*h.bytes,buffer.data(),buffer.size());
+    for(int i=0;i<count;++i){
+        auto pos=index(x,y,first+i);
+        if(split)readAt(h.offset+pos*h.bytes,buffer.data(),buffer.size());
+        decodeBandRow(buffer.data()+(split?0:(pos-start)*h.bytes),
+            size_t(h.bytes)*(h.interleave=="bip"?h.bands:1),out.data()+size_t(i)*width,width);
+    }
+    return out;
 }
 std::vector<double> Cube::band(int b,int step,volatile LONG* cancel) {
     auto& h=d.h;if(b<0||b>=h.bands||step<1)throw std::runtime_error("Invalid band/step");
@@ -206,57 +259,213 @@ std::vector<double> Cube::band(int b,int step,volatile LONG* cancel) {
         for (int i = 0; i < rows; ++i, ++dy) {
             const auto* source = buffer.data() + size_t(i)*row + channelOffset;
             auto* dest = out.data() + size_t(dy)*w;
-            for (int x = 0; x < w; ++x) dest[x] = decode(source + size_t(x)*xStride);
+            decodeBandRow(source,xStride,dest,w);
         }
         y += contiguous ? rows : step;
     }
     return out;
 }
+struct IntegerBandMoments {
+    uint64_t sum=0,squares=0,count=0;
+};
+template<class T,int Bias,bool HasIgnore>
+static void addIntegerSpan(IntegerBandMoments& acc,const unsigned char* source,int count,size_t stride,double ignore) {
+    uint64_t sum=0,squares=0,valid=0;
+    for(int i=0;i<count;++i){
+        const int raw=nativeSample<T>(source+size_t(i)*stride);
+        if(HasIgnore&&raw==ignore)continue;
+        const uint32_t value=raw+Bias;
+        sum+=value;squares+=value*value;++valid;
+    }
+    acc.sum+=sum;acc.squares+=squares;acc.count+=valid;
+}
+// Manual and automatic ROIs share the same clipping, ignore rules, and statistics.
+struct Cube::RoiAccumulator {
+    const Cube& cube;
+    Spectrum s;
+    std::vector<IntegerBandMoments> moments;
+    using AccumulateInteger=void (*)(IntegerBandMoments&,const unsigned char*,int,size_t,double);
+    AccumulateInteger accumulate=nullptr;
+    int bias=0;
+
+    RoiAccumulator(const Cube& source,int x,int y,int width,int height,const RoiCircle& circle):cube(source) {
+        const auto& h=cube.d.h;
+        if(circle.active()){
+            if(circle.x<0||circle.y<0||circle.x>=h.samples||circle.y>=h.lines)
+                throw std::runtime_error("Invalid circle center");
+            x=std::max<int64_t>(0,int64_t(circle.x)-circle.radius);
+            y=std::max<int64_t>(0,int64_t(circle.y)-circle.radius);
+            width=std::min<int64_t>(h.samples,int64_t(circle.x)+circle.radius+1)-x;
+            height=std::min<int64_t>(h.lines,int64_t(circle.y)+circle.radius+1)-y;
+        }
+        if(x<0||y<0||width<1||height<1||x>h.samples-width||y>h.lines-height)
+            throw std::runtime_error("Invalid pixel/ROI bounds");
+        s.x=x;s.y=y;s.width=width;s.height=height;s.circle=circle;
+        s.mean.resize(h.bands);s.sd.resize(h.bands);s.count.resize(h.bands);
+        // The worst-case squared sum of uint16_t readings fits at this pixel count.
+        if(h.byteOrder==0&&uint64_t(width)*height<=UINT32_MAX){
+            if(h.type==12)accumulate=h.hasIgnore?addIntegerSpan<uint16_t,0,true>:addIntegerSpan<uint16_t,0,false>;
+            if(h.type==2){
+                bias=32768;
+                accumulate=h.hasIgnore?addIntegerSpan<int16_t,32768,true>:addIntegerSpan<int16_t,32768,false>;
+            }
+            if(h.type==1)accumulate=h.hasIgnore?addIntegerSpan<uint8_t,0,true>:addIntegerSpan<uint8_t,0,false>;
+        }
+        if(accumulate)moments.resize(h.bands);
+    }
+    std::array<int,2> spanAt(int y)const {
+        const auto& c=s.circle;
+        if(!c.active())return {s.x,s.x+s.width};
+        const int64_t dy=y-c.y;
+        const int dx=int(std::sqrt(double(int64_t(c.radius)*c.radius-dy*dy)));
+        return {int(std::max<int64_t>(s.x,int64_t(c.x)-dx)),
+                int(std::min<int64_t>(s.x+s.width,int64_t(c.x)+dx+1))};
+    }
+    void consume(int b,const unsigned char* data,int pixels,size_t stride){
+        if(accumulate){accumulate(moments[b],data,pixels,stride,cube.d.h.ignore);return;}
+        uint64_t n=s.count[b];
+        double mean=s.mean[b],m2=s.sd[b];
+        for(int i=0;i<pixels;++i){
+            const double value=cube.decode(data+size_t(i)*stride);
+            if(!std::isfinite(value))continue;
+            const double delta=value-mean;
+            mean+=delta/++n;m2+=delta*(value-mean);
+        }
+        s.count[b]=n;s.mean[b]=mean;s.sd[b]=m2;
+    }
+    Spectrum finish(){
+        for(int b=0;b<cube.d.h.bands;++b){
+            if(accumulate){
+                const auto& acc=moments[b];
+                s.count[b]=acc.count;
+                if(acc.count){
+                    const uint64_t center=acc.sum/acc.count,remainder=acc.sum%acc.count;
+                    // Center the sum of squares using integers before converting to double.
+                    const uint64_t centered=acc.squares-center*acc.sum-center*remainder;
+                    const double fraction=double(remainder)/acc.count;
+                    s.mean[b]=double(center)-bias+fraction;
+                    s.sd[b]=sqrt(std::max(0.0,double(centered)/acc.count-fraction*fraction));
+                }
+            }else if(s.count[b])s.sd[b]=sqrt(std::max(0.0,s.sd[b]/s.count[b]));
+            if(!s.count[b])s.mean[b]=s.sd[b]=NaN;
+        }
+        return std::move(s);
+    }
+};
+
 Spectrum Cube::spectrum(int x,int y,int width,int height,volatile LONG* cancel,const RoiCircle& circle) {
     const auto& h=d.h;
-    if (circle.active()) {
-        if (circle.x<0 || circle.y<0 || circle.x>=h.samples || circle.y>=h.lines)
-            throw std::runtime_error("Invalid circle center");
-        x=std::max<int64_t>(0, int64_t(circle.x)-circle.radius);
-        y=std::max<int64_t>(0, int64_t(circle.y)-circle.radius);
-        width=std::min<int64_t>(h.samples, int64_t(circle.x)+circle.radius+1)-x;
-        height=std::min<int64_t>(h.lines, int64_t(circle.y)+circle.radius+1)-y;
-    }
-    if(x<0||y<0||width<1||height<1||x>h.samples-width||y>h.lines-height)throw std::runtime_error("Invalid pixel/ROI bounds");
-    Spectrum s;s.x=x;s.y=y;s.width=width;s.height=height;s.circle=circle;s.mean.assign(h.bands,0);s.sd.assign(h.bands,0);s.count.assign(h.bands,0);
-    std::vector<std::array<int,2>> spans(height, {x, x+width});
-    if (circle.active()) {
-        const int64_t radius2=int64_t(circle.radius)*circle.radius;
-        for (int row=0;row<height;++row) {
-            const int64_t dy=y+row-circle.y;
-            const int dx=static_cast<int>(std::sqrt(static_cast<double>(radius2-dy*dy)));
-            spans[row]={int(std::max<int64_t>(x,int64_t(circle.x)-dx)),
-                        int(std::min<int64_t>(x+width,int64_t(circle.x)+dx+1))};
-        }
-    }
-    auto add=[&](int b,double v){if(!std::isfinite(v))return;uint64_t n=++s.count[b];double delta=v-s.mean[b];s.mean[b]+=delta/n;s.sd[b]+=delta*(v-s.mean[b]);};
+    RoiAccumulator roi(*this,x,y,width,height,circle);
+    x=roi.s.x;y=roi.s.y;width=roi.s.width;height=roi.s.height;
     auto canceled=[&](){if(cancel&&InterlockedCompareExchange(cancel,0,0))throw std::runtime_error("Cancelled");};
     if(width==1&&height==1) {
-        if(h.interleave=="bip") {buffer.resize((size_t)h.bands*h.bytes);readAt(h.offset+index(x,y,0)*h.bytes,buffer.data(),buffer.size());for(int b=0;b<h.bands;b++)add(b,decode(buffer.data()+b*h.bytes));}
-        else {unsigned char p[8];for(int b=0;b<h.bands;b++){readAt(h.offset+index(x,y,b)*h.bytes,p,h.bytes);add(b,decode(p));}}
+        if(h.interleave=="bip"||h.interleave=="bil"){
+            const size_t stride=size_t(h.bytes)*(h.interleave=="bil"?h.samples:1);
+            const uint64_t bytes=(uint64_t(h.bands)-1)*stride+h.bytes;
+            if(bytes<=128*1024*1024){
+                buffer.resize(static_cast<size_t>(bytes));
+                readAt(h.offset+index(x,y,0)*h.bytes,buffer.data(),buffer.size());
+                for(int b=0;b<h.bands;++b)roi.consume(b,buffer.data()+b*stride,1,h.bytes);
+            }else{
+                unsigned char value[8];
+                for(int b=0;b<h.bands;++b){
+                    canceled();readAt(h.offset+index(x,y,b)*h.bytes,value,h.bytes);roi.consume(b,value,1,h.bytes);
+                }
+            }
+        }else{
+            unsigned char value[8];
+            for(int b=0;b<h.bands;++b){
+                canceled();readAt(h.offset+index(x,y,b)*h.bytes,value,h.bytes);roi.consume(b,value,1,h.bytes);
+            }
+        }
     } else if(h.interleave=="bil"||h.interleave=="bip") {
-        uint64_t row64=(uint64_t)h.samples*h.bands*h.bytes;if(row64>128*1024*1024)throw std::runtime_error("Data row exceeds 128 MB buffer limit");size_t row=(size_t)row64;buffer.resize(row);
-        for(int iy=y;iy<y+height;iy++) {canceled();readAt(h.offset+index(0,iy,0)*h.bytes,buffer.data(),row);
-            const auto& span=spans[iy-y];
-            for(int b=0;b<h.bands;b++)for(int ix=span[0];ix<span[1];ix++){size_t pos=h.interleave=="bil"?((size_t)b*h.samples+ix):((size_t)ix*h.bands+b);add(b,decode(buffer.data()+pos*h.bytes));}
+        const bool bip=h.interleave=="bip";
+        const uint64_t readBytes=uint64_t(bip?width:h.samples)*h.bands*h.bytes;
+        if(readBytes>128*1024*1024)throw std::runtime_error("Data row exceeds 128 MB buffer limit");
+        buffer.resize(static_cast<size_t>(readBytes));
+        for(int iy=y;iy<y+height;iy++) {
+            canceled();readAt(h.offset+index(bip?x:0,iy,0)*h.bytes,buffer.data(),buffer.size());
+            const auto span=roi.spanAt(iy);
+            for(int b=0;b<h.bands;++b){
+                const size_t pos=bip?size_t(span[0]-x)*h.bands+b:size_t(b)*h.samples+span[0];
+                roi.consume(b,buffer.data()+pos*h.bytes,span[1]-span[0],size_t(h.bytes)*(bip?h.bands:1));
+            }
         }
     } else {
-        size_t row=(size_t)width*h.bytes;if(row>128*1024*1024)throw std::runtime_error("Data row exceeds buffer limit");buffer.resize(row);
-        for(int b=0;b<h.bands;b++)for(int iy=y;iy<y+height;iy++){
+        std::vector<std::array<int,2>> spans(height);
+        for(int row=0;row<height;++row)spans[row]=roi.spanAt(y+row);
+        const size_t rowBytes=size_t(width)*h.bytes,stride=size_t(h.samples)*h.bytes;
+        if(rowBytes>128*1024*1024)throw std::runtime_error("Data row exceeds buffer limit");
+        // Batch reads when the selection occupies enough of each scan line.
+        const int batch=width>=std::max(1,h.samples/8)?int(std::max<size_t>(1,512*1024/stride)):1;
+        buffer.resize(size_t(std::min(batch,height)-1)*stride+rowBytes);
+        for(int b=0;b<h.bands;++b)for(int iy=y;iy<y+height;){
             canceled();
-            const auto& span=spans[iy-y];
-            const int pixels=span[1]-span[0];
-            readAt(h.offset+index(span[0],iy,b)*h.bytes,buffer.data(),size_t(pixels)*h.bytes);
-            for(int ix=0;ix<pixels;ix++)add(b,decode(buffer.data()+ix*h.bytes));
+            const int rows=std::min(batch,y+height-iy);
+            readAt(h.offset+index(x,iy,b)*h.bytes,buffer.data(),size_t(rows-1)*stride+rowBytes);
+            for(int row=0;row<rows;++row){
+                const auto& span=spans[iy-y+row];
+                roi.consume(b,buffer.data()+size_t(row)*stride+size_t(span[0]-x)*h.bytes,span[1]-span[0],h.bytes);
+            }
+            iy+=rows;
         }
     }
-    for(int b=0;b<h.bands;b++){if(!s.count[b])s.mean[b]=s.sd[b]=NaN;else s.sd[b]=sqrt(std::max(0.0,s.sd[b]/s.count[b]));}return s;
+    return roi.finish();
 }
+
+std::vector<Spectrum> Cube::circleSpectra(const std::vector<RoiCircle>& circles,volatile LONG* cancel) {
+    std::vector<Spectrum> result;
+    if(circles.empty())return result;
+    const auto& h=d.h;
+    const auto checkCancel=[&](){if(cancel&&InterlockedCompareExchange(cancel,0,0))throw std::runtime_error("Cancelled");};
+    const uint64_t rowBytes=uint64_t(h.samples)*h.bands*h.bytes;
+    for(const auto& c:circles)if(!c.active())throw std::runtime_error("Invalid circle radius");
+    result.reserve(circles.size());
+    if(h.interleave!="bil"||circles.size()==1||rowBytes>128*1024*1024){
+        for(const auto& c:circles){
+            checkCancel();
+            result.push_back(spectrum(c.x,c.y,1,1,cancel,c));
+        }
+        return result;
+    }
+
+    // In BIL, one scan line contains every wavelength of all the wells on that row.
+    // Skip gaps between wells and retain input order even when ROIs overlap.
+    std::vector<RoiAccumulator> batch;
+    batch.reserve(circles.size());
+    int y=h.lines;
+    for(const auto& c:circles){
+        checkCancel();
+        batch.emplace_back(*this,c.x,c.y,1,1,c);
+        y=std::min(y,batch.back().s.y);
+    }
+    buffer.resize(size_t(rowBytes));
+    while(y<h.lines){
+        checkCancel();
+        int next=h.lines;
+        bool loaded=false;
+        for(auto& roi:batch){
+            const int start=roi.s.y,end=start+roi.s.height;
+            if(y<start){next=std::min(next,start);continue;}
+            if(y>=end)continue;
+            if(y+1<end)next=y+1;
+            if(!loaded){
+                readAt(h.offset+index(0,y,0)*h.bytes,buffer.data(),buffer.size());
+                loaded=true;
+            }
+            const auto span=roi.spanAt(y);
+            for(int b=0;b<h.bands;++b){
+                const size_t offset=(size_t(b)*h.samples+span[0])*h.bytes;
+                roi.consume(b,buffer.data()+offset,span[1]-span[0],h.bytes);
+            }
+        }
+        y=next;
+    }
+    checkCancel();
+    for(auto& roi:batch)result.push_back(roi.finish());
+    return result;
+}
+
 static std::array<double, 2> displayLimits(std::vector<double>& finiteValues, int stretch) {
     if (finiteValues.empty()) return {0., 1.};
     double low, high;
@@ -287,9 +496,29 @@ Image Cube::render(const int bands[3],bool gray,int stretch,int maxSide,volatile
     auto& h=d.h;int step=std::max(1,(std::max(h.samples,h.lines)+maxSide-1)/maxSide);
     Image im;im.width=(h.samples+step-1)/step;im.height=(h.lines+step-1)/step;
     std::vector<double> values[3];int channels=gray?1:3;
+    // An interleaved RGB image needs one row read, regardless of channel count.
+    const bool sharedBip=!gray&&h.interleave=="bip";
+    if(sharedBip){
+        const uint64_t row=uint64_t(h.samples)*h.bands*h.bytes;
+        if(row>128*1024*1024)throw std::runtime_error("A data row exceeds the 128 MB buffer limit");
+        for(int c=0;c<3;++c){
+            if(bands[c]<0||bands[c]>=h.bands)throw std::runtime_error("Invalid RGB band");
+            values[c].resize(size_t(im.width)*im.height);
+        }
+        buffer.resize(size_t(row));
+        for(int iy=0;iy<im.height;++iy){
+            if(cancel&&InterlockedCompareExchange(cancel,0,0))throw std::runtime_error("Cancelled");
+            readAt(h.offset+index(0,iy*step,0)*h.bytes,buffer.data(),buffer.size());
+            for(int c=0;c<3;++c){
+                decodeBandRow(buffer.data()+size_t(bands[c])*h.bytes,size_t(step)*h.bands*h.bytes,
+                              values[c].data()+size_t(iy)*im.width,im.width);
+            }
+        }
+    }
     for(int c=0;c<channels;c++) {
         if(cancel&&InterlockedCompareExchange(cancel,0,0))throw std::runtime_error("Cancelled");
-        values[c]=band(bands[c],step,cancel);std::vector<double> sample;sample.reserve(65536);
+        if(!sharedBip)values[c]=band(bands[c],step,cancel);
+        std::vector<double> sample;sample.reserve(65536);
         size_t jump=std::max<size_t>(1,values[c].size()/65536);
         for(size_t j=0;j<values[c].size();j+=jump)if(std::isfinite(values[c][j]))sample.push_back(values[c][j]);
         const auto limits = displayLimits(sample, stretch);
@@ -359,12 +588,6 @@ Image PreviewAtlas::frame(int band, int stretch) const {
     return result;
 }
 
-PreviewAtlas Cube::previewAtlas(volatile LONG* cancel) {
-    PreviewAtlas atlas(d.h);
-    fillPreviewAtlas(atlas, cancel, nullptr, 0, {});
-    return atlas;
-}
-
 void Cube::fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::atomic<int>* priorityBand,
                             int firstBand, const std::function<void(int)>& onBandReady) {
     if (atlas.empty()) return;
@@ -395,13 +618,18 @@ void Cube::fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::ato
         if (onBandReady) onBandReady(bandIndex);
     };
 
+    auto adjacent=[&](int index){
+        int delta=index%2?-(index+1)/2:index/2;
+        return (firstBand+h.bands+delta)%h.bands;
+    };
     if (h.interleave == "bsq") {
         // A BSQ atlas only needs one sampled band in working memory.
+        // Prioritize the selected band's two neighbours before filling the rest.
         int sequential = 0;
         while (sequential < h.bands) {
             const int requested = priorityBand ? priorityBand->exchange(-1, std::memory_order_relaxed) : -1;
             int b = requested;
-            if (b < 0 || b >= h.bands || atlas.hasFrame(b)) b = (firstBand + sequential++) % h.bands;
+            if (b < 0 || b >= h.bands || atlas.hasFrame(b)) b = adjacent(sequential++);
             if (atlas.hasFrame(b)) continue;
             auto values = band(b, step, cancel);
             storeBand(b, values.data());
@@ -417,10 +645,15 @@ void Cube::fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::ato
             for (int b = 0; b < h.bands; ++b) {
                 auto* dest = values.data() + size_t(b)*pixels + size_t(dy)*atlas.width;
                 const auto* source = buffer.data() + size_t(b)*h.samples*h.bytes;
-                for (int x = 0; x < atlas.width; ++x) dest[x] = decode(source + size_t(x)*step*h.bytes);
+                decodeBandRow(source,size_t(step)*h.bytes,dest,atlas.width);
             }
         }
-        for (int b = 0; b < h.bands; ++b) storeBand(b, values.data() + size_t(b)*pixels);
+        int sequential=0;
+        while(sequential<h.bands){
+            int b=priorityBand?priorityBand->exchange(-1,std::memory_order_relaxed):-1;
+            if(b<0||b>=h.bands||atlas.hasFrame(b))b=adjacent(sequential++);
+            if(!atlas.hasFrame(b))storeBand(b,values.data()+size_t(b)*pixels);
+        }
     }
 }
 std::vector<double> standardNormalVariate(const std::vector<double>& spectrum) {
@@ -445,13 +678,24 @@ std::vector<double> standardNormalVariate(const std::vector<double>& spectrum) {
     return result;
 }
 
+bool hasFlourBags(const std::vector<SampleInfo>& rows) {
+    return std::any_of(rows.begin(),rows.end(),[](const SampleInfo& row){return !row.bag.empty();});
+}
+bool hasTubeNumbers(const std::vector<SampleInfo>& rows) {
+    return std::any_of(rows.begin(),rows.end(),[](const SampleInfo& row){return !row.tube.empty();});
+}
+
 void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<Spectrum>& series,bool reflectance,
                    const std::vector<SampleInfo>& samples,bool snv) {
     if(reflectance&&!(d.h.scale>0))throw std::runtime_error("Reflectance scale factor is unavailable");
     if(!samples.empty()&&samples.size()!=series.size())throw std::runtime_error("Sample metadata count does not match spectra");
     std::ostringstream out;out.imbue(std::locale::classic());out<<"\xef\xbb\xbf"<<quote(utf8(snv?L"SNV；行：样本（坐标/范围）；列：波长":L"行：样本（坐标/范围）；列：波长"))<<std::setprecision(15);
     for(int b=0;b<d.h.bands;b++){out<<',';if(d.h.wavelengths.empty())out<<"Band_"<<b+1;else out<<d.h.wavelengths[b];}
-    if(!samples.empty())out<<','<<quote(utf8(L"品牌"))<<','<<quote(utf8(L"种类"))<<','<<quote(utf8(L"目标值"));
+    const bool hasBag=hasFlourBags(samples);
+    const bool hasTube=hasTubeNumbers(samples);
+    if(!samples.empty())out<<','<<quote(utf8(L"品牌"))<<','<<quote(utf8(L"槽位筋度"))<<','<<quote(utf8(L"内容"));
+    if(hasBag)out<<','<<utf8(L"袋号");
+    if(hasTube)out<<','<<utf8(L"管编号");
     out<<"\r\n";
     const double divisor=reflectance?d.h.scale:1.;
     for(size_t i=0;i<series.size();i++){const auto& s=series[i];
@@ -463,7 +707,7 @@ void exportSpectra(const std::wstring& path,const Dataset& d,const std::vector<S
         const auto transformed=snv?standardNormalVariate(s.mean):std::vector<double>();
         const auto& values=snv?transformed:s.mean;
         for(int b=0;b<d.h.bands;b++){out<<',';if(std::isfinite(values[b]))out<<values[b]/(snv?1.:divisor);}
-        if(!samples.empty()){const auto& info=samples[i];out<<','<<quote(utf8(info.brand))<<','<<quote(utf8(info.kind))<<','<<utf8(info.target);}out<<"\r\n";
+        if(!samples.empty()){const auto& info=samples[i];out<<','<<quote(utf8(info.brand))<<','<<quote(utf8(info.kind))<<','<<quote(utf8(info.content));if(hasBag)out<<','<<quote(utf8(info.bag));if(hasTube)out<<','<<quote(utf8(info.tube));}out<<"\r\n";
     }
     writeText(path,out.str());
 }
@@ -472,7 +716,12 @@ void exportBandStatistics(const std::wstring& path,const Dataset& d,const std::v
     const double divisor=reflectance?d.h.scale:1.;
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out<<"\xef\xbb\xbf"<<utf8(L"样本编号,品牌,种类,目标值,形状,x,y,宽,高,圆心x,圆心y,半径,波段号,波长,波长单位,均值,总体标准差,有效像素数,数值类型,读数文件")<<"\r\n";
+    const bool hasBag=hasFlourBags(samples);
+    const bool hasTube=hasTubeNumbers(samples);
+    out<<"\xef\xbb\xbf"<<utf8(L"样本编号,品牌,槽位筋度,内容,形状,x,y,宽,高,圆心x,圆心y,半径,波段号,波长,波长单位,均值,总体标准差,有效像素数,数值类型,读数文件");
+    if(hasBag)out<<','<<utf8(L"袋号");
+    if(hasTube)out<<','<<utf8(L"管编号");
+    out<<"\r\n";
     out<<std::setprecision(17);
     for(size_t i=0;i<series.size();++i){
         const auto& s=series[i];
@@ -480,7 +729,7 @@ void exportBandStatistics(const std::wstring& path,const Dataset& d,const std::v
         const auto& circle=s.circle;
         std::ostringstream row;
         row.imbue(std::locale::classic());
-        row<<quote(utf8(sample.id))<<','<<quote(utf8(sample.brand))<<','<<quote(utf8(sample.kind))<<','<<quote(utf8(sample.target))
+        row<<quote(utf8(sample.id))<<','<<quote(utf8(sample.brand))<<','<<quote(utf8(sample.kind))<<','<<quote(utf8(sample.content))
            <<','<<utf8(circle.active()?L"圆形":s.width>1||s.height>1?L"矩形":L"点")
            <<','<<s.x<<','<<s.y<<','<<s.width<<','<<s.height<<',';
         if(circle.active())row<<circle.x<<','<<circle.y<<','<<circle.radius;
@@ -493,7 +742,10 @@ void exportBandStatistics(const std::wstring& path,const Dataset& d,const std::v
             if(std::isfinite(s.mean[b]))out<<s.mean[b]/divisor;
             out<<',';
             if(std::isfinite(s.sd[b]))out<<s.sd[b]/divisor;
-            out<<','<<s.count[b]<<','<<utf8(reflectance?L"反射率":L"原始存储值")<<','<<quote(utf8(basename(d.dataPath)))<<"\r\n";
+            out<<','<<s.count[b]<<','<<utf8(reflectance?L"反射率":L"原始存储值")<<','<<quote(utf8(basename(d.dataPath)));
+            if(hasBag)out<<','<<quote(utf8(sample.bag));
+            if(hasTube)out<<','<<quote(utf8(sample.tube));
+            out<<"\r\n";
         }
     }
     writeText(path,out.str());

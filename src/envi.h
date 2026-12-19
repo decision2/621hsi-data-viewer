@@ -50,7 +50,9 @@ struct Spectrum {
     std::vector<double> mean, sd;
     std::vector<uint64_t> count;
 };
-struct SampleInfo { std::wstring id,brand,kind,target; };
+struct SampleInfo { std::wstring id,brand,kind,content,bag,tube; };
+bool hasFlourBags(const std::vector<SampleInfo>& rows);
+bool hasTubeNumbers(const std::vector<SampleInfo>& rows);
 constexpr size_t MaxSelections=20;
 struct Image {
     int width=0, height=0;
@@ -74,11 +76,13 @@ Dataset resolve(const std::wstring& path);
 std::vector<std::wstring> scan(const std::wstring& folder);
 std::wstring kind(const std::wstring& path);
 class Cube {
+    struct RoiAccumulator;
     HANDLE file=INVALID_HANDLE_VALUE;
     uint64_t length=0;
     std::vector<unsigned char> buffer;
     void readAt(uint64_t offset, void* dest, size_t bytes);
     double decode(const unsigned char* p) const;
+    void decodeBandRow(const unsigned char* source, size_t stride, double* dest, int count) const;
     uint64_t index(int x,int y,int band) const;
 public:
     Dataset d;
@@ -87,11 +91,12 @@ public:
     Cube(const Cube&)=delete;
     Cube& operator=(const Cube&)=delete;
     double value(int x,int y,int band);
+    std::vector<double> bandProfiles(int y,int x,int width,int first,int count);
     std::vector<double> band(int band, int step=1, volatile LONG* cancel=nullptr);
     Spectrum spectrum(int x,int y,int width=1,int height=1, volatile LONG* cancel=nullptr,
                       const RoiCircle& circle=RoiCircle());
+    std::vector<Spectrum> circleSpectra(const std::vector<RoiCircle>& circles, volatile LONG* cancel=nullptr);
     Image render(const int bands[3], bool gray, int stretch, int maxSide=2048, volatile LONG* cancel=nullptr);
-    PreviewAtlas previewAtlas(volatile LONG* cancel=nullptr);
     void fillPreviewAtlas(PreviewAtlas& atlas, volatile LONG* cancel, std::atomic<int>* priorityBand,
                           int firstBand, const std::function<void(int)>& onBandReady);
 };

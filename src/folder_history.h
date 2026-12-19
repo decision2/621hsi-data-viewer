@@ -7,7 +7,7 @@ static bool availableDirectory(const std::wstring& path) {
 static std::wstring settingsDirectory() {
     wchar_t path[MAX_PATH];
     if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, path))) return {};
-    std::wstring folder = std::wstring(path) + L"\\HSILite";
+    std::wstring folder = std::wstring(path) + L"\\HSILite-V4";
     if (!CreateDirectoryW(folder.c_str(), nullptr) && !availableDirectory(folder)) return {};
     return folder;
 }

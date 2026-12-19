@@ -52,10 +52,14 @@ def verify_outputs(out):
     assert {item.name for item in first.iterdir()} == expected
     assert {item.name for item in second.iterdir()} == expected
     assert all((first / name).read_bytes() == (second / name).read_bytes() for name in expected)
+    background = out / "后台" / first.name
+    assert {item.name for item in background.iterdir()} == expected
+    assert all((first / name).read_bytes() == (background / name).read_bytes() for name in expected)
     with (first / "逐波段统计.csv").open(encoding="utf-8-sig", newline="") as file:
         rows = list(csv.DictReader(file))
     with (first / "光谱数据.csv").open(encoding="utf-8-sig", newline="") as file:
         matrix = list(csv.reader(file))
+    assert matrix[0][-3:] == ["品牌", "槽位筋度", "内容"]
     assert len(rows) == 3 * BANDS and len(matrix) == 4
     areas = [
         [(15, 20)],
@@ -70,8 +74,8 @@ def verify_outputs(out):
             row = rows[i * BANDS + band]
             assert row["形状"] == ("点", "矩形", "圆形")[i]
             assert row["品牌"] == ("金龙鱼", "海禾", "山谷")[i]
-            assert row["种类"] == ("低筋", "中筋", "高筋")[i]
-            assert row["目标值"] == ("10", "1", "2.5")[i]
+            assert row["槽位筋度"] == ("低筋", "中筋", "高筋")[i]
+            assert row["内容"] == ("10", "1", "2.5")[i]
             assert row["读数文件"] == "REFLECTANCE_sample.raw"
             assert int(row["有效像素数"]) == len(data)
             assert math.isclose(float(row["均值"]), fmean(data), abs_tol=1e-12)

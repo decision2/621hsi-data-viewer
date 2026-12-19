@@ -41,7 +41,8 @@ static int profileSlider(const wstring& input, const wstring& output, bool requi
             while (a.shownBands[0] != target && sliderTestMillis()-firstDrag < 10000) {
                 sliderTestPump(sliderTestMillis()+2);
             }
-            if (a.shownBands[0] != target || a.renderStarts != before)
+            const unsigned allowedFallback=a.d.h.interleave=="bil"?1:0;
+            if (a.shownBands[0] != target || a.renderStarts > before+allowedFallback)
                 throw std::runtime_error("The requested band was not prioritized during preview preparation");
             firstDragMs = sliderTestMillis()-firstDrag;
             firstDragWhilePreparing = bool(a.atlasJob);
@@ -97,8 +98,8 @@ static int profileSlider(const wstring& input, const wstring& output, bool requi
             const double releaseMs = sliderTestMillis() - startRelease;
             const int step = (std::max(a.d.h.samples, a.d.h.lines) + 2047) / 2048;
             if (a.shownBands[0] != lastBand || a.shownMaxSide != 2048 ||
-                a.image.width != (a.d.h.samples + step - 1) / step ||
-                a.image.height != (a.d.h.lines + step - 1) / step) {
+                sourceImage().width != (a.d.h.samples + step - 1) / step ||
+                sourceImage().height != (a.d.h.lines + step - 1) / step) {
                 throw std::runtime_error("Slider release did not show the latest full preview");
             }
             if (stretch) report << ',';

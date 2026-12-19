@@ -1,5 +1,5 @@
 #pragma once
-#include "envi.h"
+#include "flour_labels.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -27,9 +27,10 @@ inline void validateSampleInfo(const std::vector<SampleInfo>& rows) {
     for(const auto& r:rows){
         if(!validSampleId(r.id))throw std::runtime_error(u8"样本编号请使用 P1、P2、ROI1 等格式。");
         if(!seen.insert(r.id).second)throw std::runtime_error(u8"样本编号重复："+utf8(r.id));
-        for(const auto& s:{r.brand,r.kind,r.target})if(s.empty()||s.size()>100||s.find_first_of(L"\r\n\t")!=s.npos)throw std::runtime_error(u8"请填写每一行的品牌、种类和目标值（单项不超过 100 字）。");
-        std::wistringstream in(r.target);in.imbue(std::locale::classic());double value;wchar_t extra;
-        if(!(in>>value)||!std::isfinite(value)||(in>>extra))throw std::runtime_error(u8"目标值必须是有限数字，小数点使用英文句点："+utf8(r.id));
+        for(const auto& s:{r.brand,r.kind,r.content})if(s.empty()||s.size()>100||s.find_first_of(L"\r\n\t")!=s.npos)throw std::runtime_error(u8"请填写每一行的品牌、槽位筋度和内容（单项不超过 100 字）。");
+        if(!r.bag.empty()&&!matchesFlourLabel(r))throw std::runtime_error(u8"袋号与表内品牌或槽位筋度不一致："+utf8(r.id));
+        if(r.tube.size()>100||r.tube.find_first_of(L"\r\n\t")!=r.tube.npos)
+            throw std::runtime_error(u8"管编号须为单行，且不超过 100 字。");
     }
 }
 inline std::vector<SampleInfo> orderedSampleInfo(const std::vector<Spectrum>& spectra,const std::vector<SampleInfo>& rows){
@@ -61,13 +62,37 @@ inline std::vector<std::vector<std::wstring>> parseInfoCSV(const std::wstring& t
 }
 inline std::vector<SampleInfo> loadSampleInfo(const std::wstring& path){
     auto cells=parseInfoCSV(decodeInfoText(readText(path)));
-    if(cells.empty()||cells[0]!=std::vector<std::wstring>{L"样本编号",L"品牌",L"种类",L"目标值"})throw std::runtime_error(u8"表头应为：样本编号,品牌,种类,目标值。可先用软件保存模板。");
-    std::vector<SampleInfo> rows;for(size_t i=1;i<cells.size();i++){if(cells[i].size()!=4)throw std::runtime_error(u8"对应表每行必须有 4 列。");rows.push_back({sampleId(cells[i][0]),cells[i][1],cells[i][2],cells[i][3]});}
+    const std::vector<std::wstring> legacy={L"样本编号",L"品牌",L"种类",L"目标值"};
+    const std::vector<std::wstring> current={L"样本编号",L"品牌",L"槽位筋度",L"内容"};
+    if(cells.empty())throw std::runtime_error(u8"样本对应表为空。");
+    auto header=cells[0];
+    const bool hasTube=header.back()==L"管编号";
+    if(hasTube)header.pop_back();
+    const bool hasBag=header.size()==5&&header.back()==L"袋号";
+    if(hasBag)header.pop_back();
+    if(header!=current&&header!=legacy)
+        throw std::runtime_error(u8"表头应为：样本编号,品牌,槽位筋度,内容（末尾可加袋号、管编号）。");
+    std::vector<SampleInfo> rows;
+    for(size_t i=1;i<cells.size();i++){
+        const auto& row=cells[i];
+        if(row.size()!=cells[0].size())throw std::runtime_error(u8"对应表列数应与表头一致。");
+        rows.push_back({sampleId(row[0]),row[1],row[2],row[3],hasBag?sampleId(row[4]):std::wstring(),
+                        hasTube?row.back():std::wstring()});
+    }
     validateSampleInfo(rows);return rows;
 }
 inline void saveSampleInfo(const std::wstring& path,const std::vector<SampleInfo>& rows){
-    validateSampleInfo(rows);std::wstring s=L"样本编号,品牌,种类,目标值\r\n";
-    for(auto& r:rows)s+=csvInfoQuote(r.id)+L","+csvInfoQuote(r.brand)+L","+csvInfoQuote(r.kind)+L","+csvInfoQuote(r.target)+L"\r\n";
+    validateSampleInfo(rows);const bool hasBag=hasFlourBags(rows),hasTube=hasTubeNumbers(rows);
+    std::wstring s=L"样本编号,品牌,槽位筋度,内容";
+    if(hasBag)s+=L",袋号";
+    if(hasTube)s+=L",管编号";
+    s+=L"\r\n";
+    for(const auto& r:rows){
+        s+=csvInfoQuote(r.id)+L","+csvInfoQuote(r.brand)+L","+csvInfoQuote(r.kind)+L","+csvInfoQuote(r.content);
+        if(hasBag)s+=L","+csvInfoQuote(r.bag);
+        if(hasTube)s+=L","+csvInfoQuote(r.tube);
+        s+=L"\r\n";
+    }
     writeText(path,"\xef\xbb\xbf"+utf8(s));
 }
 inline std::vector<std::wstring> filterInfoOptions(const std::vector<std::wstring>& values,const std::wstring& input){
